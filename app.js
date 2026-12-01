@@ -55,7 +55,9 @@
   const escapeHtml = (value = "") => String(value).replace(/[&<>'"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"})[c]);
   const money = value => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format(Number(value || 0));
   const shortDate = value => new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short" }).format(new Date(value));
-  const todayISO = () => new Date().toISOString().slice(0, 10);
+  // Data local, não UTC: à noite no Brasil o UTC já é o dia seguinte, e a
+  // baixa de pagamento sairia com a data errada.
+  const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
   const seed = {
     leads: [
@@ -122,6 +124,10 @@
       { id:"svc_4", name:"Sistema de gestão", basePrice:6500 },
       { id:"svc_5", name:"Automação de processo", basePrice:3200 }
     ],
+    clients: [
+      { id:"cli_1", company:"Vellure Perfumes", contact:"Mariana", phone:"5534996464646", service:"E-commerce", stage:"review", setupValue:3100, setupStatus:"partial", setupPaid:1550, monthlyValue:150, billingDay:10, closedAt:"2026-07-20", due:"2026-08-01", notes:"Falta apontar o domínio.", createdAt:"2026-07-20" },
+      { id:"cli_2", company:"Fazenda Boa Vista", contact:"Marcelo", phone:"5534995353535", service:"Sistema de gestão", stage:"production", setupValue:9200, setupStatus:"pending", setupPaid:0, monthlyValue:450, billingDay:5, closedAt:"2026-07-25", due:"2026-09-15", notes:"", createdAt:"2026-07-25" }
+    ],
     prospects: [],
     prospectLists: [],
     settings: {
@@ -154,6 +160,11 @@
     inboxView: "list", // no mobile a lista e o chat dividem a mesma tela
     settingsTab: "general",
     data: loadData(),
+    /* Quem está logado. Vem do Supabase Auth; em modo demonstração é o dono
+       configurado. Todo cadastro e toda atividade carregam esse autor. */
+    me: null,
+    needsPassword: false,
+    clientsView: { search: "", showCancelled: false },
     modal: null,
     assistantMessages: [],
     prospecting: { mode: "places", results: [], origin: null, query: "", city: "", state: "MG", country: "BR", radiusKm: 20, limit: 30, loading: false, view: "split", filters: { contact: [], fit: [] } },
@@ -189,15 +200,19 @@
   function loadData() {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) return { ...structuredClone(seed), ...JSON.parse(stored) };
+      if (stored) {
+        const data = { ...structuredClone(seed), ...JSON.parse(stored) };
+        if (!CFG.demoMode && !JSON.parse(stored).clients) data.clients = [];
+        return data;
+      }
       if (CFG.demoMode) return structuredClone(seed);
       return {
-        leads: [], prospects: [], prospectLists: [], conversations: [], campaigns: [], projects: [], proposals: [], tasks: [],
+        leads: [], clients: [], prospects: [], prospectLists: [], conversations: [], campaigns: [], projects: [], proposals: [], tasks: [],
         automations: structuredClone(seed.automations), services: structuredClone(seed.services),
         settings: structuredClone(seed.settings), activities: []
       };
     } catch {
-      return CFG.demoMode ? structuredClone(seed) : { leads: [], prospects: [], prospectLists: [], conversations: [], campaigns: [], projects: [], proposals: [], tasks: [], automations: structuredClone(seed.automations), services: structuredClone(seed.services), settings: structuredClone(seed.settings), activities: [] };
+      return CFG.demoMode ? structuredClone(seed) : { leads: [], clients: [], prospects: [], prospectLists: [], conversations: [], campaigns: [], projects: [], proposals: [], tasks: [], automations: structuredClone(seed.automations), services: structuredClone(seed.services), settings: structuredClone(seed.settings), activities: [] };
     }
   }
 
@@ -207,19 +222,79 @@
 
   /* Registra no feed "Atividade recente", que antes ficava congelado nos
      dados de exemplo porque nenhuma ação escrevia nele. */
-  function logActivity(title, description) {
+  /* Agora também grava no banco com o autor, para saber quem cadastrou e
+     quem mexeu em cada cliente. `entity`/`entityId` ligam a atividade ao
+     registro, e é daí que sai o histórico de cada cliente. */
+  function logActivity(title, description, entity = null, entityId = null) {
     if (!Array.isArray(state.data.activities)) state.data.activities = [];
-    state.data.activities.unshift({
+    const me = currentUser();
+    const act = {
       id: uid("act"), title, description,
       time: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
-      at: new Date().toISOString()
-    });
-    state.data.activities = state.data.activities.slice(0, 50);
+      at: new Date().toISOString(), createdAt: new Date().toISOString(),
+      actorId: me.id, actorName: me.name, entity, entityId
+    };
+    state.data.activities.unshift(act);
+    state.data.activities = state.data.activities.slice(0, 300);
+    if (supabaseClient) {
+      // insert, nunca upsert: o histórico não é reescrito.
+      supabaseClient.from("activities").insert(toRemoteRecord(act, "activities"))
+        .then(({ error }) => { if (error) console.warn("Falha ao registrar atividade", error); });
+    }
+    return act;
+  }
+
+  function currentUser() {
+    if (state.me) return state.me;
+    const name = state.data?.settings?.ownerName || "Arthur";
+    return { id: "local", email: "", name, initials: initialsOf(name), role: "admin" };
+  }
+
+  function initialsOf(name = "") {
+    const parts = String(name).trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "?";
+    return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : (parts[0][1] || ""))).toUpperCase();
+  }
+
+  function nameFromEmail(email = "") {
+    const local = String(email).split("@")[0] || "";
+    return local ? local.charAt(0).toUpperCase() + local.slice(1) : "Usuário";
+  }
+
+  /* Lê o usuário da sessão e a equipe da organização. A equipe vira a lista
+     de responsáveis (tarefas e clientes) e o nome de quem fez cada coisa. */
+  async function loadIdentity() {
+    if (!supabaseClient) return;
+    try {
+      const { data } = await supabaseClient.auth.getUser();
+      const user = data?.user;
+      if (!user) return;
+      const { data: members } = await supabaseClient.from("organization_members").select("organization_id,user_id,role,email,display_name,created_at").order("created_at");
+      const team = (members || []).map(m => {
+        const name = m.display_name || nameFromEmail(m.email || (m.user_id === user.id ? user.email : ""));
+        return { id: m.user_id, name, email: m.email || "", initials: initialsOf(name), role: m.role };
+      });
+      if (team.length) state.data.team = team;
+      const mine = team.find(m => m.id === user.id);
+      const name = mine?.name || user.user_metadata?.name || nameFromEmail(user.email);
+      const orgId = (members || []).find(m => m.user_id === user.id)?.organization_id || null;
+      state.me = { id: user.id, email: user.email, name, initials: initialsOf(name), role: mine?.role || "member", orgId };
+    } catch (error) {
+      console.warn("Falha ao ler o usuário", error);
+    }
+  }
+
+  function personName(id, fallback = "") {
+    if (!id) return fallback;
+    if (state.me && state.me.id === id) return state.me.name;
+    return memberName(id) || fallback;
   }
 
   /* No estado local a coleção é camelCase; no Postgres a tabela é snake_case.
      Só divergem quando o nome tem mais de uma palavra. */
   const REMOTE_TABLE = { prospectLists: "prospect_lists" };
+  const camelToSnake = key => key.replace(/[A-Z]/g, c => "_" + c.toLowerCase());
+  const snakeToCamel = key => key.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
   const remoteTable = name => REMOTE_TABLE[name] || name;
 
   async function syncRecord(table, record) {
@@ -242,11 +317,14 @@
 
   async function loadRemoteData() {
     if (!supabaseClient) return;
-    const tables = ["leads", "prospects", "prospectLists", "conversations", "campaigns", "projects", "proposals", "tasks", "automations", "services"];
+    await loadIdentity();
+    const tables = ["leads", "clients", "prospects", "prospectLists", "conversations", "campaigns", "projects", "proposals", "tasks", "automations", "services"];
     for (const table of tables) {
       const { data, error } = await supabaseClient.from(remoteTable(table)).select("*").order("created_at", { ascending: false });
       if (!error && Array.isArray(data)) state.data[table] = data.map(normalizeRemoteRecord);
     }
+    const acts = await supabaseClient.from("activities").select("*").order("created_at", { ascending: false }).limit(300);
+    if (!acts.error && Array.isArray(acts.data)) state.data.activities = acts.data.map(normalizeRemoteRecord).map(a => ({ ...a, at: a.at || a.createdAt }));
     saveData();
   }
 
@@ -266,6 +344,10 @@
     for (const [from, to] of Object.entries(mappings)) {
       if (Object.prototype.hasOwnProperty.call(copy, from)) { copy[to] = copy[from]; delete copy[from]; }
     }
+    // Campos novos seguem a convenção sem precisar entrar na lista acima.
+    for (const key of Object.keys(copy)) {
+      if (/[A-Z]/.test(key)) { const snake = camelToSnake(key); if (!(snake in copy)) copy[snake] = copy[key]; delete copy[key]; }
+    }
 
     // Só envia colunas que realmente existem no Supabase. Resultados da
     // captação carregam campos auxiliares (band, reasons, rawTags) usados
@@ -280,7 +362,9 @@
       proposals:['id','organization_id','lead_id','client','service','value','status','valid_until','content','created_at'],
       tasks:['id','organization_id','title','project_id','project','assignee','due','priority','done','created_at'],
       automations:['id','organization_id','name','description','active','executions','success','last_run','webhook','created_at'],
-      services:['id','organization_id','name','base_price','description','active','created_at']
+      services:['id','organization_id','name','base_price','description','active','created_at'],
+      clients:['id','organization_id','company','contact','phone','email','document','city','service','description','stage','setup_value','setup_status','setup_paid','setup_installments','recurring_items','vault','payments','monthly_value','billing_day','recurring_start','closed_at','due','delivered_at','site_url','owner','lead_id','notes','created_at'],
+      activities:['id','organization_id','title','description','time_label','metadata','actor_name','entity','entity_id','created_at']
     };
     if (!allowed[table]) return copy;
     return Object.fromEntries(Object.entries(copy).filter(([key])=>allowed[table].includes(key)));
@@ -319,6 +403,9 @@
     if (row.legal_name && !copy.legalName) copy.legalName = row.legal_name;
     if (row.list_id && !copy.listId) copy.listId = row.list_id;
     if (row.list_name && !copy.listName) copy.listName = row.list_name;
+    for (const [key, value] of Object.entries(row)) {
+      if (key.includes("_")) { const camel = snakeToCamel(key); if (copy[camel] == null) copy[camel] = value; }
+    }
     return copy;
   }
 
@@ -332,6 +419,7 @@
       {id:"proposals", label:"Propostas", icon:"file"}
     ]},
     { title:"Operação", items:[
+      {id:"clients", label:"Clientes", icon:"briefcase", badge:() => (state.data.clients||[]).filter(c => clientIsLate(c)).length},
       {id:"projects", label:"Projetos", icon:"folder"},
       {id:"automations", label:"Integrações", icon:"bolt"},
       {id:"assistant", label:"Assistente", icon:"spark"}
@@ -346,6 +434,7 @@
     messages:["Atendimento", "Conversas"],
     campaigns:["Comunicação", "Campanhas"],
     proposals:["Comercial", "Propostas"],
+    clients:["Carteira", "Clientes fechados"],
     projects:["Entrega", "Projetos"],
     automations:["Infraestrutura", "Integrações"],
     assistant:["Inteligência aplicada", "Assistente"],
@@ -353,6 +442,7 @@
   };
 
   function render() {
+    if (state.needsPassword) return renderSetPassword();
     if (!state.loggedIn) return renderLogin();
     app.innerHTML = renderShell();
     bindShellEvents();
@@ -386,13 +476,14 @@
             <p>Ambiente privado para administrar a Achilles Media.</p>
             <div class="form-group">
               <label class="label" for="email">E-mail</label>
-              <input class="input" id="email" name="email" type="email" value="arthur@achillesmedia.com.br" required />
+              <input class="input" id="email" name="email" type="email" autocomplete="username" value="${escapeHtml(localStorage.getItem("achilles-command-last-email") || "")}" required />
             </div>
             <div class="form-group">
               <label class="label" for="password">Senha</label>
-              <input class="input" id="password" name="password" type="password" value="" required />
+              <input class="input" id="password" name="password" type="password" autocomplete="current-password" value="" required />
             </div>
             <button class="btn btn-primary btn-block" type="submit">${icon("lock")} Entrar no sistema</button>
+            ${supabaseClient ? `<button class="btn btn-ghost btn-block btn-sm" type="button" data-action="forgot-password" style="margin-top:10px">Esqueci minha senha</button>` : ""}
             ${CFG.demoMode ? `<div class="demo-note"><strong>Modo de demonstração ativo.</strong> Os dados ficam salvos no navegador. O guia mostra como ativar Supabase Auth antes da publicação definitiva.</div>` : ""}
           </form>
         </section>
@@ -405,12 +496,58 @@
       if (supabaseClient) {
         const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
         if (error) return toast("Acesso não autorizado", error.message);
+        try { localStorage.setItem("achilles-command-last-email", email); } catch {}
         await loadRemoteData();
       } else if (!email || !password) {
         return toast("Preencha os dados", "Informe e-mail e senha para continuar.");
       }
       state.loggedIn = true;
       sessionStorage.setItem(SESSION_KEY, "1");
+      render();
+    });
+
+    document.querySelector('[data-action="forgot-password"]')?.addEventListener("click", async () => {
+      const email = document.getElementById("email").value.trim();
+      if (!email) return toast("Informe o e-mail", "Digite seu e-mail no campo acima e clique de novo.");
+      const { error } = await supabaseClient.auth.resetPasswordForEmail(email, { redirectTo: location.origin + "/" });
+      if (error) return toast("Não foi possível enviar", error.message);
+      toast("Link enviado", `Se ${email} tiver acesso, chega um e-mail para criar a nova senha.`);
+    });
+  }
+
+  /* Primeiro acesso (convite) e recuperação de senha. O Supabase devolve o
+     usuário já autenticado pelo link, mas ainda sem senha definida. */
+  function renderSetPassword() {
+    const email = state.me?.email || "";
+    app.innerHTML = `
+      <main class="login-page">
+        <section class="login-showcase">
+          <div class="login-brand"><span class="brand-mark" role="img" aria-label="Achilles Media"></span><span class="brand-rule" aria-hidden="true"></span><span class="brand-sub">Command</span></div>
+          <div class="login-copy"><span class="eyebrow">Primeiro acesso</span><h1>Crie sua <span>senha.</span></h1><p>Ela é sua e só você sabe. Depois disso, o acesso é com e-mail e senha.</p></div>
+        </section>
+        <section class="login-panel">
+          <form class="login-card" id="password-form">
+            <h2>Definir senha</h2>
+            <p>${email ? escapeHtml(email) : "Escolha uma senha com pelo menos 8 caracteres."}</p>
+            <div class="form-group"><label class="label" for="new-password">Nova senha</label><input class="input" id="new-password" name="password" type="password" autocomplete="new-password" minlength="8" required /></div>
+            <div class="form-group"><label class="label" for="new-password-2">Repita a senha</label><input class="input" id="new-password-2" name="password2" type="password" autocomplete="new-password" minlength="8" required /></div>
+            <button class="btn btn-primary btn-block" type="submit">${icon("lock")} Salvar e entrar</button>
+          </form>
+        </section>
+      </main>`;
+    document.getElementById("password-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const password = event.target.password.value;
+      if (password.length < 8) return toast("Senha curta", "Use pelo menos 8 caracteres.");
+      if (password !== event.target.password2.value) return toast("Senhas diferentes", "As duas senhas precisam ser iguais.");
+      const { error } = await supabaseClient.auth.updateUser({ password });
+      if (error) return toast("Não foi possível salvar", error.message);
+      history.replaceState(null, "", location.pathname);
+      state.needsPassword = false;
+      await loadRemoteData();
+      state.loggedIn = true;
+      sessionStorage.setItem(SESSION_KEY, "1");
+      logActivity("Primeiro acesso", `${currentUser().name} definiu a senha e entrou no sistema.`);
       render();
     });
   }
@@ -436,7 +573,7 @@
             <div class="top-actions">
               <button class="btn btn-secondary btn-sm quick-lead-btn" data-action="quick-lead" aria-label="Novo lead">${icon("plus")}<span class="quick-lead-label"> Novo lead</span></button>
               <button class="icon-btn" data-action="notifications" aria-label="Notificações">${icon("bell")}</button>
-              <button class="avatar-btn" data-action="profile"><span class="avatar">AX</span><span class="avatar-name">Arthur</span></button>
+              <button class="avatar-btn" data-action="profile" title="${escapeHtml(currentUser().email || currentUser().name)}"><span class="avatar">${escapeHtml(currentUser().initials)}</span><span class="avatar-name">${escapeHtml(currentUser().name)}</span></button>
             </div>
           </header>
           <section class="content" id="page-content"></section>
@@ -462,7 +599,7 @@
 
   function renderCurrentPage() {
     const content = document.getElementById("page-content");
-    const pages = { dashboard:dashboardPage, prospecting:prospectingPage, leads:leadsPage, messages:messagesPage, campaigns:campaignsPage, proposals:proposalsPage, projects:projectsPage, automations:automationsPage, assistant:assistantPage, settings:settingsPage };
+    const pages = { dashboard:dashboardPage, clients:clientsPage, prospecting:prospectingPage, leads:leadsPage, messages:messagesPage, campaigns:campaignsPage, proposals:proposalsPage, projects:projectsPage, automations:automationsPage, assistant:assistantPage, settings:settingsPage };
     content.innerHTML = (pages[state.route] || dashboardPage)();
     bindPageEvents();
   }
@@ -499,7 +636,7 @@
       <div class="grid grid-3 mt-18">
         <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Pipeline por etapa</h3><p class="card-subtitle">Distribuição atual dos leads.</p></div></div>${pipelineSummary()}</article>
         <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Projetos ativos</h3><p class="card-subtitle">Progresso das entregas prioritárias.</p></div></div>${state.data.projects.slice(0,3).map(p=>{const pr=projectProgress(p);return `<div style="margin-top:15px"><div class="flex justify-between"><strong style="font-size:11px">${escapeHtml(p.name)}</strong><span class="text-muted" style="font-size:10px">${pr.pct}%${pr.derived?` · ${pr.done}/${pr.total}`:""}</span></div><div class="progress" style="margin-top:8px"><span style="width:${pr.pct}%"></span></div></div>`}).join("")}</article>
-        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Atividade recente</h3><p class="card-subtitle">Ações registradas pelo sistema.</p></div></div><div class="activity-list">${state.data.activities.slice(0,4).map(a=>`<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description)}</p></div><span class="activity-time">${escapeHtml(a.time)}</span></div>`).join("")}</div></article>
+        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Atividade recente</h3><p class="card-subtitle">Ações registradas pelo sistema.</p></div></div><div class="activity-list">${state.data.activities.slice(0,5).map(a=>`<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description||"")}${actorOf(a)?` <span class="text-muted">· ${escapeHtml(actorOf(a))}</span>`:""}</p></div><span class="activity-time">${escapeHtml(timeAgo(a.at||a.createdAt)||a.time||"")}</span></div>`).join("")}</div></article>
       </div>`;
   }
 
@@ -2043,6 +2180,449 @@
     return `<article class="lead-card project-card" data-project-open="${p.id}"><div class="project-head"><div><div class="project-client">${escapeHtml(p.client)}</div><div class="project-name">${escapeHtml(p.name)}</div></div><span class="tag">${money(p.value)}</span></div><p class="project-desc">${escapeHtml(p.description)}</p><div class="progress"><span style="width:${pr.pct}%"></span></div><div class="project-meta"><span>${pr.pct}% ${pr.derived?`· ${pr.done}/${pr.total} tarefas`:"· sem tarefas"}</span><span>${shortDate(p.due)}</span></div>${late?`<div class="project-meta" style="margin-top:6px"><span class="text-danger">${late} tarefa${late>1?"s":""} em atraso</span></div>`:""}</article>`;
   }
 
+  /* ---------------------------------------------------------------------
+     Clientes fechados. Separado do CRM de propósito: o CRM é de quem ainda
+     pode fechar; aqui só entra quem já fechou, e o funil é de entrega.
+     --------------------------------------------------------------------- */
+  const CLIENT_STAGES = [
+    {id:"closed", label:"Fechado", hint:"Aguardando início", color:"#c9a241"},
+    {id:"production", label:"Em produção", hint:"Sendo construído", color:"#7fa9d8"},
+    {id:"waiting", label:"Aguardando cliente", hint:"Material, acesso ou resposta", color:"#e08a3c"},
+    {id:"review", label:"Aprovação", hint:"Cliente revisando", color:"#b48ce0"},
+    {id:"delivered", label:"Entregue", hint:"No ar, recorrência rodando", color:"#5fc98b"},
+    {id:"cancelled", label:"Cancelado", hint:"Desistiu ou encerrou", color:"#837b6c"}
+  ];
+  const clientStage = id => CLIENT_STAGES.find(s => s.id === id) || CLIENT_STAGES[0];
+  const SETUP_STATUS = { pending:["A receber","warning"], partial:["Parcial","info"], paid:["Quitado","gold"] };
+  const CLIENT_BUCKET = "client-files";
+  const MONTHS = ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"];
+
+  function clientIsLate(c) {
+    return !!c.due && !["delivered","cancelled"].includes(c.stage) && c.due < todayISO();
+  }
+
+  function parseJsonList(value) {
+    if (typeof value === "string") { try { value = JSON.parse(value); } catch { value = []; } }
+    return Array.isArray(value) ? value : [];
+  }
+
+  function recurringItems(c) {
+    const items = parseJsonList(c.recurringItems);
+    if (items.length) return items.map(i => ({ label: i.label || "Mensalidade", value: Number(i.value || 0) }));
+    return Number(c.monthlyValue || 0) ? [{ label: "Mensalidade", value: Number(c.monthlyValue) }] : [];
+  }
+  const monthlyOf = c => recurringItems(c).reduce((s, i) => s + i.value, 0);
+
+  /* --- pagamentos ---------------------------------------------------------
+     Parcelas da implantação ficam gravadas (com vencimento editável).
+     Mensalidades são calculadas mês a mês desde o início da recorrência; só
+     a baixa é gravada. Assim não é preciso "gerar" mês nenhum. */
+  function addMonths(iso, n) {
+    const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
+    const date = new Date(Date.UTC(y, m - 1 + n, 1));
+    const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    date.setUTCDate(Math.min(d || 1, last));
+    return date.toISOString().slice(0, 10);
+  }
+
+  function paymentsOf(c) { return parseJsonList(c.payments); }
+
+  function setupInstallments(c) {
+    const n = Math.max(1, Number(c.setupInstallments || 1));
+    const total = Number(c.setupValue || 0);
+    const stored = paymentsOf(c).filter(p => p.kind === "setup");
+    if (!total) return [];
+    const base = Math.floor(total / n * 100) / 100;
+    const start = c.closedAt || todayISO();
+    return Array.from({ length: n }, (_, i) => {
+      const s = stored.find(p => p.n === i + 1) || {};
+      const value = i === n - 1 ? Math.round((total - base * (n - 1)) * 100) / 100 : base;
+      return { kind: "setup", n: i + 1, label: n > 1 ? `Parcela ${i + 1}/${n}` : "Implantação", value: s.value ?? value, due: s.due || addMonths(start, i), paidAt: s.paidAt || null, paidBy: s.paidBy || null, paidByName: s.paidByName || "" };
+    });
+  }
+
+  function monthlyCharges(c) {
+    const value = monthlyOf(c);
+    if (!value || !c.recurringStart || c.stage === "cancelled") return [];
+    const stored = paymentsOf(c).filter(p => p.kind === "monthly");
+    const start = c.recurringStart.slice(0, 7);
+    const now = todayISO().slice(0, 7);
+    const out = [];
+    for (let i = 0, ref = start; ref <= now && i < 120; i++, ref = addMonths(c.recurringStart, i).slice(0, 7)) {
+      const s = stored.find(p => p.ref === ref) || {};
+      const [y, m] = ref.split("-").map(Number);
+      const day = String(Math.min(Number(c.billingDay || 10), 28)).padStart(2, "0");
+      out.push({ kind: "monthly", ref, label: `Mensalidade ${MONTHS[m - 1]}/${String(y).slice(2)}`, value: s.value ?? value, due: `${ref}-${day}`, paidAt: s.paidAt || null, paidBy: s.paidBy || null, paidByName: s.paidByName || "" });
+    }
+    return out.reverse();
+  }
+
+  function setupPaidOf(c) { return setupInstallments(c).filter(p => p.paidAt).reduce((s, p) => s + Number(p.value || 0), 0); }
+  const setupOpen = c => Math.max(0, Number(c.setupValue || 0) - setupPaidOf(c));
+  function setupStatusOf(c) {
+    const paid = setupPaidOf(c), total = Number(c.setupValue || 0);
+    if (!total || paid >= total) return total ? "paid" : "pending";
+    return paid > 0 ? "partial" : "pending";
+  }
+  const openMonthly = c => monthlyCharges(c).filter(p => !p.paidAt);
+
+  function setPayment(c, row, changes) {
+    const list = paymentsOf(c);
+    const key = p => p.kind === "setup" ? `s${p.n}` : `m${p.ref}`;
+    const idx = list.findIndex(p => key(p) === key(row));
+    const merged = { kind: row.kind, n: row.n, ref: row.ref, value: row.value, due: row.due, paidAt: row.paidAt, paidBy: row.paidBy, paidByName: row.paidByName, ...changes };
+    if (idx >= 0) list[idx] = merged; else list.push(merged);
+    c.payments = list;
+    c.setupPaid = setupPaidOf(c);
+    c.setupStatus = setupStatusOf(c);
+  }
+
+  function togglePayment(clientId, kind, key) {
+    const c = (state.data.clients || []).find(x => x.id === clientId); if (!c) return;
+    const rows = kind === "setup" ? setupInstallments(c) : monthlyCharges(c);
+    const row = rows.find(r => String(kind === "setup" ? r.n : r.ref) === String(key)); if (!row) return;
+    const me = currentUser();
+    if (row.paidAt) {
+      setPayment(c, row, { paidAt: null, paidBy: null, paidByName: "" });
+      logActivity("Baixa desfeita", `${c.company}: ${row.label} (${money(row.value)}) voltou para a receber.`, "client", c.id);
+    } else {
+      setPayment(c, row, { paidAt: todayISO(), paidBy: me.id, paidByName: me.name });
+      logActivity("Pagamento recebido", `${c.company}: ${row.label} · ${money(row.value)}.`, "client", c.id);
+    }
+    saveData(); syncRecord("clients", c);
+  }
+
+  function setPaymentDue(clientId, n, due) {
+    const c = (state.data.clients || []).find(x => x.id === clientId); if (!c || !due) return;
+    const row = setupInstallments(c).find(r => r.n === Number(n)); if (!row || row.due === due) return;
+    setPayment(c, row, { due });
+    logActivity("Vencimento alterado", `${c.company}: ${row.label} para ${shortDate(due + "T12:00:00")}.`, "client", c.id);
+    saveData(); syncRecord("clients", c);
+  }
+
+  /* --- anexos -------------------------------------------------------------
+     Bucket privado no Supabase Storage. A pasta começa pelo id da
+     organização, que é o que a política de acesso confere. */
+  function clientFolder(c) {
+    const org = c.organizationId || c.organization_id;
+    return org ? `${org}/${c.id}` : null;
+  }
+
+  async function listClientFiles(c) {
+    const folder = clientFolder(c);
+    if (!supabaseClient || !folder) return null;
+    const { data, error } = await supabaseClient.storage.from(CLIENT_BUCKET).list(folder, { sortBy: { column: "created_at", order: "desc" } });
+    if (error) { console.warn("Falha ao listar anexos", error); return []; }
+    return (data || []).filter(f => f.name && f.id);
+  }
+
+  function safeFileName(name) {
+    const dot = name.lastIndexOf(".");
+    const base = (dot > 0 ? name.slice(0, dot) : name).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 80) || "arquivo";
+    const ext = dot > 0 ? name.slice(dot).toLowerCase().replace(/[^.\w]/g, "") : "";
+    return `${base}${ext}`;
+  }
+
+  async function uploadClientFiles(c, files) {
+    const folder = clientFolder(c);
+    if (!folder) return toast("Anexos indisponíveis", "Salve o cliente com o sistema conectado ao banco para anexar arquivos.");
+    for (const file of files) {
+      if (file.size > 25 * 1024 * 1024) { toast("Arquivo grande demais", `${file.name} passa de 25 MB.`); continue; }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const path = `${folder}/${stamp}_${Date.now().toString(36)}_${safeFileName(file.name)}`;
+      const { error } = await supabaseClient.storage.from(CLIENT_BUCKET).upload(path, file, { contentType: file.type || undefined, upsert: false });
+      if (error) { toast("Falha ao anexar", `${file.name}: ${error.message}`); continue; }
+      logActivity("Documento anexado", `${c.company}: ${file.name}.`, "client", c.id);
+    }
+    toast("Anexos salvos", "Os documentos ficam disponíveis para toda a equipe.");
+  }
+
+  async function openClientFile(c, name) {
+    const { data, error } = await supabaseClient.storage.from(CLIENT_BUCKET).createSignedUrl(`${clientFolder(c)}/${name}`, 120);
+    if (error || !data?.signedUrl) return toast("Não foi possível abrir", error?.message || "Tente de novo.");
+    window.open(data.signedUrl, "_blank", "noopener");
+  }
+
+  async function deleteClientFile(c, name) {
+    if (!confirm(`Apagar o anexo "${displayFileName(name)}"? Não dá para desfazer.`)) return;
+    const { error } = await supabaseClient.storage.from(CLIENT_BUCKET).remove([`${clientFolder(c)}/${name}`]);
+    if (error) return toast("Não foi possível apagar", error.message);
+    logActivity("Documento removido", `${c.company}: ${displayFileName(name)}.`, "client", c.id);
+  }
+
+  const displayFileName = name => String(name).replace(/^\d{4}-\d{2}-\d{2}_[a-z0-9]+_/, "");
+
+  function timeAgo(iso) {
+    if (!iso) return "";
+    const d = new Date(iso); if (isNaN(d)) return "";
+    const min = Math.round((Date.now() - d.getTime()) / 60000);
+    if (min < 1) return "agora";
+    if (min < 60) return `há ${min} min`;
+    if (min < 60 * 24) return `há ${Math.round(min / 60)} h`;
+    if (min < 60 * 24 * 2) return "ontem";
+    return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short" }).format(d);
+  }
+  const actorOf = a => personName(a.actorId, a.actorName || "");
+  const dayLabel = iso => iso ? shortDate(String(iso).slice(0, 10) + "T12:00:00") : "";
+
+  /* --- página -------------------------------------------------------------- */
+  function clientsPage() {
+    const all = state.data.clients || [];
+    const live = all.filter(c => c.stage !== "cancelled");
+    const inDelivery = live.filter(c => c.stage !== "delivered");
+    const mrrActive = live.filter(c => c.stage === "delivered").reduce((s, c) => s + monthlyOf(c), 0);
+    const mrrSigned = inDelivery.reduce((s, c) => s + monthlyOf(c), 0);
+    const toReceive = live.reduce((s, c) => s + setupOpen(c), 0);
+    const monthlyOpen = live.reduce((s, c) => s + openMonthly(c).reduce((t, p) => t + Number(p.value || 0), 0), 0);
+    const late = live.filter(clientIsLate).length;
+    const q = (state.clientsView.search || "").toLowerCase();
+    const showCancelled = state.clientsView.showCancelled;
+    const stages = CLIENT_STAGES.filter(s => s.id !== "cancelled" || showCancelled);
+    const cancelled = all.filter(c => c.stage === "cancelled").length;
+    const match = c => !q || [c.company, c.contact, c.service, c.notes].join(" ").toLowerCase().includes(q);
+    return `<div class="grid grid-4">
+        ${metric("briefcase","Em entrega",inDelivery.length,late?`${late} atrasado${late>1?"s":""}`:"em dia","Fechados ainda não entregues",late>0)}
+        ${metric("money","Implantação a receber",money(toReceive),`${live.filter(c=>setupOpen(c)>0).length} clientes`,"Parcelas sem baixa")}
+        ${metric("refresh","Recorrência ativa",money(mrrActive),monthlyOpen?`${money(monthlyOpen)} em aberto`:"/mês","Clientes já entregues",monthlyOpen>0)}
+        ${metric("trend","Recorrência contratada",money(mrrActive + mrrSigned),`+${money(mrrSigned)}`,"Inclui quem ainda está em entrega")}
+      </div>
+      <div class="toolbar mt-18"><div class="toolbar-left"><div class="search-box">${icon("search")}<input class="input" id="client-search" placeholder="Buscar cliente, serviço ou observação" value="${escapeHtml(state.clientsView.search)}" /></div>${cancelled?`<button class="btn btn-ghost btn-sm" data-action="toggle-cancelled">${showCancelled?"Esconder":"Ver"} cancelados (${cancelled})</button>`:""}</div><div class="toolbar-right"><button class="btn btn-primary btn-sm" data-action="new-client">${icon("plus")} Novo cliente</button></div></div>
+      <p class="kanban-hint">Toque em um cliente para abrir a ficha: etapa, pagamentos, acessos, anexos e histórico. No computador também dá para arrastar entre as colunas.</p>
+      ${all.length ? `<div class="kanban ${stages.length===5?"kanban-5":""}" id="client-kanban">${stages.map(st => { const list = all.filter(c => c.stage === st.id && match(c)); return `<section class="kanban-column" data-client-stage="${st.id}"><div class="kanban-head"><div class="kanban-title"><span class="stage-dot" style="background:${st.color}"></span>${st.label}</div><span class="kanban-count">${list.length}</span></div><p class="kanban-sub">${st.hint}</p>${list.map(clientCard).join("")}</section>`; }).join("")}</div>`
+      : `<article class="card"><div class="empty-state">${icon("briefcase",34)}<h3>Nenhum cliente fechado ainda</h3><p>Quem fechar com a Achilles entra aqui, com implantação, parcelas, mensalidade e o andamento da entrega.</p><button class="btn btn-primary btn-sm" style="margin-top:16px" data-action="new-client">${icon("plus")} Cadastrar cliente</button></div></article>`}`;
+  }
+
+  function clientCard(c) {
+    const [payLabel, payClass] = SETUP_STATUS[setupStatusOf(c)];
+    const monthly = monthlyOf(c);
+    const late = clientIsLate(c);
+    const owner = personName(c.owner);
+    const inst = Number(c.setupInstallments || 1);
+    const openM = openMonthly(c).length;
+    return `<article class="lead-card client-card" draggable="true" data-client-id="${c.id}">
+      <div class="lead-top"><div><div class="lead-company">${escapeHtml(c.company)}</div><div class="lead-contact">${escapeHtml(c.service || "Serviço a definir")}</div></div>${owner?`<span class="score" title="Responsável: ${escapeHtml(owner)}">${escapeHtml(initialsOf(owner))}</span>`:""}</div>
+      <div class="client-money"><div><span>Implantação</span><strong>${money(c.setupValue)}</strong>${inst>1?`<small>${inst}x</small>`:""}</div><div><span>Mensal</span><strong>${monthly?money(monthly):"-"}</strong>${recurringItems(c).length>1?`<small>${recurringItems(c).length} itens</small>`:""}</div></div>
+      <div class="lead-meta"><span class="tag ${payClass}">${payLabel}${setupStatusOf(c)==="partial"?` · falta ${money(setupOpen(c))}`:""}</span>${openM?`<span class="tag warning">${openM} mensal${openM>1?"idades":"idade"} em aberto</span>`:""}${c.due?`<span class="${late?"text-danger":""}">${late?"Atrasado · ":"Entrega "}${dayLabel(c.due)}</span>`:""}</div>
+    </article>`;
+  }
+
+  function moveClientStage(id, stage) {
+    const c = (state.data.clients || []).find(x => x.id === id);
+    if (!c || c.stage === stage) return;
+    const from = clientStage(c.stage).label;
+    c.stage = stage;
+    if (stage === "delivered") {
+      if (!c.deliveredAt) c.deliveredAt = todayISO();
+      if (!c.recurringStart && monthlyOf(c) > 0) c.recurringStart = todayISO();
+    }
+    logActivity("Etapa do cliente", `${c.company}: ${from} → ${clientStage(stage).label}.`, "client", c.id);
+    saveData(); syncRecord("clients", c);
+    toast("Etapa atualizada", `${c.company} foi para ${clientStage(stage).label}.`);
+  }
+
+  function clientHistory(id) {
+    return (state.data.activities || []).filter(a => a.entity === "client" && a.entityId === id);
+  }
+
+  function paymentRow(c, p) {
+    const late = !p.paidAt && p.due < todayISO();
+    const key = p.kind === "setup" ? p.n : p.ref;
+    return `<div class="pay-row ${p.paidAt ? "paid" : ""}">
+      <button type="button" class="pay-check ${p.paidAt ? "on" : ""}" data-pay-toggle="${p.kind}" data-pay-key="${key}" data-client="${c.id}" aria-label="${p.paidAt ? "Desfazer baixa" : "Dar baixa"}" title="${p.paidAt ? "Desfazer baixa" : "Dar baixa"}">${p.paidAt ? icon("check", 14) : ""}</button>
+      <div class="pay-info"><strong>${escapeHtml(p.label)}</strong><span>${p.paidAt ? `Pago em ${dayLabel(p.paidAt)}${p.paidByName ? ` · baixa por ${escapeHtml(p.paidByName)}` : ""}` : (p.kind === "setup" ? `Vence <input type="date" class="pay-due" data-pay-due="${p.n}" data-client="${c.id}" value="${p.due}" />` : `Vence ${dayLabel(p.due)}`)}${late ? ` <span class="text-danger">· vencida</span>` : ""}</span></div>
+      <strong class="pay-value">${money(p.value)}</strong>
+    </div>`;
+  }
+
+  function clientDetails(c) {
+    const items = recurringItems(c);
+    const hist = clientHistory(c.id);
+    const site = safeExternalUrl(c.siteUrl || "");
+    const inst = setupInstallments(c);
+    const months = monthlyCharges(c);
+    const tab = state.clientsView.tab || "overview";
+    const tabs = [["overview","Resumo"],["payments","Pagamentos"],["vault","Acessos e anotações"],["files","Anexos"],["history","Histórico"]];
+    const cell = (label, value) => `<div class="card card-pad"><div class="contact-label">${label}</div><div class="contact-value">${value}</div></div>`;
+    let body = "";
+    if (tab === "payments") {
+      body = `<div class="contact-label">Implantação · ${money(c.setupValue)}${inst.length > 1 ? ` em ${inst.length}x` : ""}</div>
+        <div class="pay-list">${inst.length ? inst.map(p => paymentRow(c, p)).join("") : `<p class="text-muted" style="font-size:11px">Sem valor de implantação.</p>`}</div>
+        <div class="contact-label" style="margin-top:18px">Mensalidades · ${items.length ? `${money(monthlyOf(c))}/mês` : "sem recorrência"}</div>
+        <div class="pay-list">${months.length ? months.map(p => paymentRow(c, p)).join("") : `<p class="text-muted" style="font-size:11px">${items.length ? "Defina em Editar a data em que a recorrência começa para os meses aparecerem aqui." : "Este cliente não tem mensalidade."}</p>`}</div>
+        <p class="help" style="margin-top:12px">Clique no quadradinho para dar baixa. Clicar de novo desfaz. Toda baixa fica no histórico com o nome de quem fez.</p>`;
+    } else if (tab === "vault") {
+      body = `<p class="help" style="margin:0 0 10px">Escreva do jeito que quiser: logins, senhas, painéis, domínio, contatos, combinados. Só a equipe logada vê.</p>
+        <div class="vault-wrap ${state.clientsView.vaultOpen ? "open" : ""}"><textarea class="textarea vault-text" id="client-vault" spellcheck="false" placeholder="Hostinger: email / senha&#10;Instagram: usuário / senha&#10;Domínio no Registro.br: ...">${escapeHtml(c.vault || "")}</textarea>${state.clientsView.vaultOpen ? "" : `<button type="button" class="vault-cover" data-action="vault-reveal">${icon("lock")} Mostrar acessos</button>`}</div>
+        <div class="flex gap-8" style="margin-top:10px;justify-content:flex-end"><button class="btn btn-primary btn-sm" data-action="vault-save" data-client="${c.id}">${icon("check")} Salvar anotações</button></div>`;
+    } else if (tab === "files") {
+      body = `<label class="file-drop" for="client-file-input">${icon("upload", 22)}<strong>Anexar documentos</strong><span>Contrato, proposta assinada, briefing, logo. Até 25 MB cada.</span><input type="file" id="client-file-input" multiple hidden data-client="${c.id}" /></label>
+        <div id="client-files" class="file-list"><p class="text-muted" style="font-size:11px">${supabaseClient ? "Carregando anexos..." : "Anexos funcionam com o sistema conectado ao banco."}</p></div>`;
+    } else if (tab === "history") {
+      body = `<div class="compose-row"><input class="input" id="client-note" placeholder="Ex.: enviei o layout; cliente pediu ajuste no menu" autocomplete="off" /><button class="btn btn-secondary" data-action="client-note" data-client="${c.id}">${icon("plus")}</button></div>
+        ${hist.length ? `<div class="activity-list" style="margin-top:14px">${hist.map(a => `<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description || "")}</p></div><span class="activity-time">${escapeHtml(actorOf(a) || "")}${actorOf(a) ? " · " : ""}${escapeHtml(timeAgo(a.at || a.createdAt) || a.time || "")}</span></div>`).join("")}</div>` : `<p class="text-muted" style="font-size:11px;margin-top:12px">Nada registrado ainda.</p>`}
+        <p class="text-muted" style="font-size:10px;margin-top:14px">Cadastrado por ${escapeHtml(personName(c.createdBy, "-"))}${c.createdAt ? ` em ${dayLabel(c.createdAt)}` : ""}${c.updatedBy && c.updatedBy !== c.createdBy ? ` · última alteração por ${escapeHtml(personName(c.updatedBy))}` : ""}</p>`;
+    } else {
+      const [payLabel, payClass] = SETUP_STATUS[setupStatusOf(c)];
+      body = `<div class="form-group"><label class="label">Etapa da entrega</label><div class="stage-picker">${CLIENT_STAGES.map(s => `<button type="button" class="stage-chip ${c.stage === s.id ? "active" : ""}" data-client-stage-set="${s.id}" data-client="${c.id}" aria-pressed="${c.stage === s.id}"><span class="stage-dot" style="background:${s.color}"></span>${escapeHtml(s.label)}</button>`).join("")}</div></div>
+        <div class="grid grid-2">
+          ${cell("Implantação", `${money(c.setupValue)}${inst.length > 1 ? ` <span class="text-muted">em ${inst.length}x</span>` : ""}<br><span class="tag ${payClass}" style="margin-top:6px">${payLabel}</span> <span class="text-muted">recebido ${money(setupPaidOf(c))}</span>`)}
+          ${cell("Recorrência", items.length ? items.map(i => `${escapeHtml(i.label)}: <strong>${money(i.value)}</strong>`).join("<br>") + (items.length > 1 ? `<br><span class="text-muted">Total ${money(monthlyOf(c))}/mês</span>` : "") + (c.recurringStart ? `<br><span class="text-muted">Desde ${dayLabel(c.recurringStart)}${c.billingDay ? `, vence dia ${c.billingDay}` : ""}</span>` : `<br><span class="text-muted">Início a definir</span>`) : `<span class="text-muted">Sem mensalidade</span>`)}
+          ${cell("Prazo de entrega", c.due ? `${dayLabel(c.due)}${clientIsLate(c) ? ` <span class="text-danger">atrasado</span>` : ""}` : `<span class="text-muted">Sem prazo</span>`)}
+          ${cell("Responsável", escapeHtml(personName(c.owner) || "A designar"))}
+        </div>
+        ${(c.contact || c.phone || c.email || site) ? `<div class="contact-section"><div class="contact-label">Contato</div><div class="contact-value">${escapeHtml([c.contact, c.phone, c.email].filter(Boolean).join(" · "))}${site ? `<br><a href="${escapeHtml(site)}" target="_blank" rel="noopener" class="text-gold">${escapeHtml(c.siteUrl)}</a>` : ""}</div></div>` : ""}
+        ${c.notes ? `<div class="contact-section"><div class="contact-label">Escopo e combinados</div><div class="contact-value text-muted" style="white-space:pre-line">${escapeHtml(c.notes)}</div></div>` : ""}`;
+    }
+    return `<div class="client-tabs" role="tablist">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "active" : ""}" data-client-tab="${id}">${label}</button>`).join("")}</div><div class="client-tab-body">${body}</div>`;
+  }
+
+  async function renderClientFiles(c) {
+    const box = document.getElementById("client-files"); if (!box) return;
+    const files = await listClientFiles(c);
+    if (files === null) return;
+    if (!files.length) { box.innerHTML = `<p class="text-muted" style="font-size:11px">Nenhum documento anexado.</p>`; return; }
+    box.innerHTML = files.map(f => `<div class="file-row"><span class="metric-icon">${icon("file", 16)}</span><div class="file-info"><strong>${escapeHtml(displayFileName(f.name))}</strong><span>${f.created_at ? dayLabel(f.created_at) : ""}${f.metadata?.size ? ` · ${Math.max(1, Math.round(f.metadata.size / 1024))} KB` : ""}</span></div><button class="btn btn-secondary btn-sm" data-file-open="${escapeHtml(f.name)}">${icon("external", 14)} Abrir</button><button class="icon-btn" data-file-delete="${escapeHtml(f.name)}" aria-label="Apagar anexo">${icon("trash", 14)}</button></div>`).join("");
+    box.querySelectorAll("[data-file-open]").forEach(b => b.addEventListener("click", () => openClientFile(c, b.dataset.fileOpen)));
+    box.querySelectorAll("[data-file-delete]").forEach(b => b.addEventListener("click", async () => { await deleteClientFile(c, b.dataset.fileDelete); renderClientFiles(c); }));
+  }
+
+  function clientForm(c = {}) {
+    const v = c;
+    const items = c.id ? recurringItems(c) : [];
+    const rows = items.length ? items : [{ label: "Manutenção do site", value: "" }];
+    const team = state.data.team || [];
+    const opt = (val, label, cur) => `<option value="${val}" ${String(cur) === String(val) ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    return `<form id="modal-form" class="form-grid">
+      <div class="form-group"><label class="label">Cliente</label><input class="input" name="company" value="${escapeHtml(v.company || "")}" required /></div>
+      <div class="form-group"><label class="label">Serviço</label><input class="input" name="service" list="client-services" value="${escapeHtml(v.service || "")}" placeholder="Site, sistema, social media" /><datalist id="client-services">${state.data.services.map(s => `<option value="${escapeHtml(s.name)}">`).join("")}<option value="Social media"></datalist></div>
+      <div class="form-group"><label class="label">Contato</label><input class="input" name="contact" value="${escapeHtml(v.contact || "")}" /></div>
+      <div class="form-group"><label class="label">WhatsApp</label><input class="input" name="phone" value="${escapeHtml(v.phone || "")}" /></div>
+      <div class="form-group"><label class="label">Valor da implantação</label><input class="input" name="setupValue" type="number" step="0.01" min="0" value="${v.setupValue ?? ""}" /></div>
+      <div class="form-group"><label class="label">Parcelas</label><input class="input" name="setupInstallments" type="number" min="1" max="48" value="${v.setupInstallments || 1}" /><div class="help">A 1ª vence na data de fechamento; as outras, mês a mês. Dá para ajustar cada vencimento na aba Pagamentos.</div></div>
+      <div class="form-group full"><label class="label">Recorrência mensal</label><div id="recurring-rows">${rows.map(recurringRow).join("")}</div><button type="button" class="btn btn-ghost btn-sm" data-action="add-recurring" style="margin-top:6px">${icon("plus")} Outro item mensal</button><div class="help">Ex.: manutenção do site e social media como itens separados. Deixe o valor em branco se não tiver.</div></div>
+      <div class="form-group"><label class="label">Recorrência a partir de</label><input class="input" name="recurringStart" type="date" value="${v.recurringStart || ""}" /></div>
+      <div class="form-group"><label class="label">Dia de vencimento</label><input class="input" name="billingDay" type="number" min="1" max="31" value="${v.billingDay || ""}" placeholder="10" /></div>
+      <div class="form-group"><label class="label">Fechado em</label><input class="input" name="closedAt" type="date" value="${v.closedAt || todayISO()}" /></div>
+      <div class="form-group"><label class="label">Prazo de entrega</label><input class="input" name="due" type="date" value="${v.due || ""}" /></div>
+      <div class="form-group"><label class="label">Etapa</label><select class="select" name="stage">${CLIENT_STAGES.map(s => opt(s.id, s.label, v.stage || "closed")).join("")}</select></div>
+      <div class="form-group"><label class="label">Responsável</label><select class="select" name="owner"><option value="">A designar</option>${team.map(m => opt(m.id, m.name, v.owner || "")).join("")}</select></div>
+      <div class="form-group full"><label class="label">Site / link</label><input class="input" name="siteUrl" value="${escapeHtml(v.siteUrl || "")}" placeholder="https://" /></div>
+      <div class="form-group full"><label class="label">Escopo e combinados</label><textarea class="textarea" name="notes">${escapeHtml(v.notes || "")}</textarea></div>
+    </form>`;
+  }
+
+  function recurringRow(item = {}) {
+    return `<div class="recurring-row"><input class="input" name="recLabel" placeholder="Descrição" value="${escapeHtml(item.label || "")}" /><input class="input" name="recValue" type="number" step="0.01" min="0" placeholder="R$ / mês" value="${item.value === "" || item.value == null ? "" : item.value}" /><button type="button" class="icon-btn" data-action="remove-recurring" aria-label="Remover item">${icon("close", 14)}</button></div>`;
+  }
+
+  function saveClientFromForm(id) {
+    const form = document.getElementById("modal-form");
+    if (!form.reportValidity()) return null;
+    const f = new FormData(form);
+    const labels = f.getAll("recLabel"), values = f.getAll("recValue");
+    const items = labels.map((label, i) => ({ label: String(label).trim() || "Mensalidade", value: Number(values[i] || 0) })).filter(i => i.value > 0);
+    const num = k => Number(f.get(k) || 0);
+    const existing = (state.data.clients || []).find(x => x.id === id);
+    const c = existing || { id: uid("cli"), createdAt: new Date().toISOString(), createdBy: currentUser().id, organizationId: currentUser().orgId || null, payments: [], vault: "" };
+    const before = existing ? { ...existing } : null;
+    Object.assign(c, {
+      company: String(f.get("company")).trim(), service: f.get("service"), contact: f.get("contact"), phone: f.get("phone"),
+      setupValue: num("setupValue"), setupInstallments: Math.max(1, Math.min(48, num("setupInstallments") || 1)),
+      recurringItems: items, monthlyValue: items.reduce((s, i) => s + i.value, 0),
+      billingDay: num("billingDay") || null, recurringStart: f.get("recurringStart") || null, closedAt: f.get("closedAt") || null, due: f.get("due") || null,
+      stage: f.get("stage"), owner: f.get("owner") || null, siteUrl: f.get("siteUrl"), notes: f.get("notes")
+    });
+    // Parcelas que deixaram de existir (menos parcelas) saem; as pagas ficam.
+    c.payments = paymentsOf(c).filter(p => p.kind !== "setup" || p.n <= c.setupInstallments || p.paidAt);
+    c.setupPaid = setupPaidOf(c); c.setupStatus = setupStatusOf(c);
+    if (!existing) {
+      state.data.clients = [c, ...(state.data.clients || [])];
+      logActivity("Cliente cadastrado", `${c.company} · implantação ${money(c.setupValue)}${c.monthlyValue ? ` + ${money(c.monthlyValue)}/mês` : ""}.`, "client", c.id);
+    } else {
+      const changes = [];
+      if (before.stage !== c.stage) changes.push(`etapa ${clientStage(before.stage).label} → ${clientStage(c.stage).label}`);
+      if (Number(before.setupValue || 0) !== c.setupValue) changes.push(`implantação ${money(before.setupValue)} → ${money(c.setupValue)}`);
+      if (Number(before.setupInstallments || 1) !== c.setupInstallments) changes.push(`parcelas ${before.setupInstallments || 1} → ${c.setupInstallments}`);
+      if (monthlyOf(before) !== c.monthlyValue) changes.push(`mensal ${money(monthlyOf(before))} → ${money(c.monthlyValue)}`);
+      if ((before.due || "") !== (c.due || "")) changes.push(`prazo ${before.due ? dayLabel(before.due) : "-"} → ${c.due ? dayLabel(c.due) : "-"}`);
+      if ((before.owner || "") !== (c.owner || "")) changes.push(`responsável ${personName(before.owner, "-")} → ${personName(c.owner, "-")}`);
+      logActivity("Cliente atualizado", `${c.company}${changes.length ? `: ${changes.join("; ")}` : ""}.`, "client", c.id);
+    }
+    c.updatedBy = currentUser().id;
+    saveData(); syncRecord("clients", c);
+    return c;
+  }
+
+  function bindClients() {
+    let dragged = null;
+    document.querySelectorAll(".client-card").forEach(card => {
+      card.addEventListener("dragstart", () => { dragged = card.dataset.clientId; card.classList.add("dragging"); });
+      card.addEventListener("dragend", () => { card.classList.remove("dragging"); document.querySelectorAll(".kanban-column").forEach(c => c.classList.remove("drag-over")); });
+      card.addEventListener("click", () => { state.clientsView.tab = "overview"; state.clientsView.vaultOpen = false; openModal("client-details", card.dataset.clientId); });
+    });
+    document.querySelectorAll("[data-client-stage]").forEach(col => {
+      col.addEventListener("dragover", e => { e.preventDefault(); col.classList.add("drag-over"); });
+      col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+      col.addEventListener("drop", e => { e.preventDefault(); if (!dragged) return; moveClientStage(dragged, col.dataset.clientStage); render(); });
+    });
+    document.querySelectorAll('[data-action="new-client"]').forEach(b => b.addEventListener("click", () => openModal("client")));
+    document.querySelector('[data-action="toggle-cancelled"]')?.addEventListener("click", () => { state.clientsView.showCancelled = !state.clientsView.showCancelled; renderCurrentPage(); });
+    document.getElementById("client-search")?.addEventListener("input", e => {
+      state.clientsView.search = e.target.value;
+      const q = e.target.value.toLowerCase();
+      document.querySelectorAll(".client-card").forEach(card => { card.style.display = card.textContent.toLowerCase().includes(q) ? "" : "none"; });
+    });
+  }
+
+  /* Eventos da ficha. Chamado por bindModalEvents. Redesenha o modal e,
+     por baixo, a página, para o card refletir a baixa na hora. */
+  function bindClientModal(type, id) {
+    const c = (state.data.clients || []).find(x => x.id === id);
+    const refresh = () => { if (state.route === "clients") renderCurrentPage(); renderModal(); };
+    document.querySelector('[data-action="save-client"]')?.addEventListener("click", () => {
+      const saved = saveClientFromForm(id); if (!saved) return;
+      toast(id ? "Cliente atualizado" : "Cliente cadastrado", saved.company);
+      state.clientsView.tab = "overview";
+      state.modal = { type: "client-details", id: saved.id };
+      refresh();
+    });
+    document.querySelector('[data-action="add-recurring"]')?.addEventListener("click", () => {
+      document.getElementById("recurring-rows").insertAdjacentHTML("beforeend", recurringRow());
+      bindRecurringRemove();
+    });
+    bindRecurringRemove();
+    if (!c) return;
+    document.querySelector('[data-action="edit-client"]')?.addEventListener("click", () => openModal("client", c.id));
+    document.querySelector('[data-action="client-whatsapp"]')?.addEventListener("click", () => openWhatsApp(c.phone, `${greeting()}, ${String(c.contact || "").split(" ")[0] || "tudo bem"}!`));
+    document.querySelectorAll("[data-client-tab]").forEach(b => b.addEventListener("click", () => { state.clientsView.tab = b.dataset.clientTab; renderModal(); }));
+    document.querySelectorAll("[data-client-stage-set]").forEach(b => b.addEventListener("click", () => { moveClientStage(c.id, b.dataset.clientStageSet); refresh(); }));
+    document.querySelectorAll("[data-pay-toggle]").forEach(b => b.addEventListener("click", () => { togglePayment(c.id, b.dataset.payToggle, b.dataset.payKey); refresh(); }));
+    document.querySelectorAll("[data-pay-due]").forEach(inp => inp.addEventListener("change", () => { setPaymentDue(c.id, inp.dataset.payDue, inp.value); refresh(); }));
+    document.querySelector('[data-action="vault-reveal"]')?.addEventListener("click", () => { state.clientsView.vaultOpen = true; renderModal(); document.getElementById("client-vault")?.focus(); });
+    document.querySelector('[data-action="vault-save"]')?.addEventListener("click", () => {
+      const text = document.getElementById("client-vault").value;
+      if ((c.vault || "") === text) return toast("Nada mudou", "As anotações já estavam salvas.");
+      c.vault = text; c.updatedBy = currentUser().id;
+      // O conteúdo não vai para o histórico, só o fato de ter mudado.
+      logActivity("Acessos atualizados", `${c.company}: anotações de acesso editadas.`, "client", c.id);
+      saveData(); syncRecord("clients", c);
+      toast("Anotações salvas", c.company);
+    });
+    const note = document.getElementById("client-note");
+    const addNote = () => { const text = note.value.trim(); if (!text) return; logActivity("Anotação", `${c.company}: ${text}`, "client", c.id); renderModal(); };
+    document.querySelector('[data-action="client-note"]')?.addEventListener("click", addNote);
+    note?.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
+    const fileInput = document.getElementById("client-file-input");
+    if (fileInput) {
+      renderClientFiles(c);
+      fileInput.addEventListener("change", async () => { const files = [...fileInput.files]; fileInput.value = ""; if (!files.length) return; await uploadClientFiles(c, files); renderClientFiles(c); });
+    }
+  }
+
+  function bindRecurringRemove() {
+    document.querySelectorAll('[data-action="remove-recurring"]').forEach(b => { b.onclick = () => { const rows = document.querySelectorAll(".recurring-row"); if (rows.length > 1) b.closest(".recurring-row").remove(); else b.closest(".recurring-row").querySelectorAll("input").forEach(i => i.value = ""); }; });
+  }
+
   function automationsPage() {
     const aiOn=state.data.settings.assistantMode!=="rules";
     return `<section class="hero hero-compact"><div class="hero-grid hero-grid-compact"><div><span class="eyebrow">Integrações nativas</span><h2 class="hero-title-sm">Menos peças. <span>Mais controle.</span></h2><p>Captação, IA, banco e canais ficam ligados diretamente ao Achilles Command. Nenhum Docker ou orquestrador externo é necessário para a operação inicial.</p></div><div class="hero-actions"><button class="btn btn-primary" data-route="prospecting">${icon("target")} Abrir captação</button><button class="btn btn-secondary" data-action="open-integration-docs">${icon("external")} Guia de implantação</button></div></div></section>
@@ -2072,7 +2652,7 @@
     const s = state.data.settings;
     if (state.settingsTab === "connections") return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Conexões</h3><p class="card-subtitle">A captação já é nativa. Aqui ficam apenas serviços externos opcionais.</p></div></div>${connection("SB","Supabase",!CFG.demoMode,"Banco, login e sincronização", "supabase")}${connection("IA","Claude API",s.assistantMode!=="rules","Assistente, abordagens e apoio ao atendimento", "ai")}${connection("WA","WhatsApp Cloud API",s.officialWhatsappConnected,"Opcional: envio e recebimento oficial no futuro", "whatsapp")}</div>`;
     if (state.settingsTab === "chatbot") return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Chatbot</h3><p class="card-subtitle">Use regras sem custo ou conecte Claude por API. A chave permanece no servidor.</p></div></div><div class="form-grid"><div class="form-group"><label class="label">Nome do assistente</label><input class="input" id="bot-name" value="${escapeHtml(s.botName)}" /></div><div class="form-group"><label class="label">Modo atual</label><select class="select" id="assistant-mode"><option value="rules" ${s.assistantMode==="rules"?"selected":""}>Regras gratuitas</option><option value="hybrid" ${s.assistantMode==="hybrid"?"selected":""}>Híbrido com IA</option><option value="ai" ${s.assistantMode==="ai"?"selected":""}>IA completa</option></select></div><div class="form-group full"><label class="label">Horário de atendimento</label><input class="input" id="business-hours" value="${escapeHtml(s.businessHours)}" /></div><div class="form-group full"><label class="label">Frase para atendimento humano</label><input class="input" id="human-handoff" value="${escapeHtml(s.humanHandoff)}" /></div></div><div class="setting-row"><div class="setting-copy"><strong>Trava de atendimento humano</strong><p>Quando o contato pedir uma pessoa, o robô pausa e cria uma pendência.</p></div><button class="switch on"></button></div><button class="btn btn-primary" data-action="save-chatbot">Salvar configurações</button></div>`;
-    if (state.settingsTab === "access") return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Acesso e segurança</h3><p class="card-subtitle">No modo publicado, use Supabase Auth e políticas RLS.</p></div></div><div class="setting-row"><div class="setting-copy"><strong>Usuário atual</strong><p>Arthur Xavier · Administrador</p></div><span class="tag gold">Ativo</span></div><div class="setting-row"><div class="setting-copy"><strong>Sessão do navegador</strong><p>Encerre o acesso deste dispositivo.</p></div><button class="btn btn-danger btn-sm" data-action="logout">${icon("logout")} Sair</button></div><div class="setting-row"><div class="setting-copy"><strong>Modo de demonstração</strong><p>Dados armazenados localmente. Desative em config.js após configurar o Supabase.</p></div><span class="tag warning">${CFG.demoMode?"Ativo":"Desativado"}</span></div></div>`;
+    if (state.settingsTab === "access") return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Acesso e segurança</h3><p class="card-subtitle">No modo publicado, use Supabase Auth e políticas RLS.</p></div></div><div class="setting-row"><div class="setting-copy"><strong>Usuário atual</strong><p>${escapeHtml(currentUser().name)}${currentUser().email?` · ${escapeHtml(currentUser().email)}`:""} · ${currentUser().role==="admin"?"Administrador":"Membro"}</p></div><span class="tag gold">Ativo</span></div>${(state.data.team||[]).filter(m=>m.id!==currentUser().id).map(m=>`<div class="setting-row"><div class="setting-copy"><strong>${escapeHtml(m.name)}</strong><p>${escapeHtml(m.email||"")}${m.role?` · ${m.role==="admin"?"Administrador":"Membro"}`:""}</p></div><span class="tag">Equipe</span></div>`).join("")}<div class="setting-row"><div class="setting-copy"><strong>Rastreabilidade</strong><p>Todo cliente guarda quem cadastrou e quem alterou por último, e cada etapa, baixa, anexo e anotação entra no histórico com o nome de quem fez.</p></div></div><div class="setting-row"><div class="setting-copy"><strong>Sessão do navegador</strong><p>Encerre o acesso deste dispositivo.</p></div><button class="btn btn-danger btn-sm" data-action="logout">${icon("logout")} Sair</button></div><div class="setting-row"><div class="setting-copy"><strong>Modo de demonstração</strong><p>Dados armazenados localmente. Desative em config.js após configurar o Supabase.</p></div><span class="tag warning">${CFG.demoMode?"Ativo":"Desativado"}</span></div></div>`;
     if (state.settingsTab === "data") return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Dados</h3><p class="card-subtitle">Ferramentas para teste e migração.</p></div></div><div class="setting-row"><div class="setting-copy"><strong>Exportar base</strong><p>Baixa todos os registros atuais em JSON.</p></div><button class="btn btn-secondary btn-sm" data-action="export-data">${icon("download")} Exportar</button></div><div class="setting-row"><div class="setting-copy"><strong>Restaurar demonstração</strong><p>Apaga alterações locais e retorna aos dados iniciais.</p></div><button class="btn btn-danger btn-sm" data-action="reset-demo">Restaurar</button></div></div>`;
     return `<div class="setting-section"><div class="card-head"><div><h3 class="card-title">Configurações gerais</h3><p class="card-subtitle">Identidade e canais principais da Achilles.</p></div></div><div class="form-grid"><div class="form-group full"><label class="label">Empresa</label><input class="input" id="company-name" value="${escapeHtml(s.company)}" /></div><div class="form-group full"><label class="label">Quem assina as abordagens</label><input class="input" id="owner-name" value="${escapeHtml(s.ownerName||"Arthur")}" /><div class="help">Usado na captação: "Sou o ${escapeHtml(s.ownerName||"Arthur")}, da ${escapeHtml(s.company||"Achilles Media")}".</div></div><div class="form-group"><label class="label">E-mail de notificações</label><input class="input" id="notification-email" value="${escapeHtml(s.notificationEmail)}" /></div><div class="form-group"><label class="label">Número do WhatsApp</label><input class="input" id="whatsapp-number" value="${escapeHtml(s.whatsappNumber)}" /></div></div><button class="btn btn-primary" style="margin-top:16px" data-action="save-general">Salvar alterações</button></div>`;
   }
@@ -2098,6 +2678,7 @@
     document.querySelector('[data-action="export-data"]')?.addEventListener("click", exportData);
     document.querySelectorAll("[data-task-toggle]").forEach(b=>b.addEventListener("click",()=>toggleTask(b.dataset.taskToggle)));
     bindProspecting();
+    bindClients();
     bindKanban();
     bindMessages();
     bindCampaigns();
@@ -2109,7 +2690,7 @@
 
   function bindKanban() {
     let dragged = null;
-    document.querySelectorAll(".lead-card[draggable]").forEach(card=>{
+    document.querySelectorAll(".lead-card[data-lead-id]").forEach(card=>{
       card.addEventListener("dragstart",()=>{dragged=card.dataset.leadId;card.classList.add("dragging");});
       card.addEventListener("dragend",()=>{card.classList.remove("dragging");document.querySelectorAll(".kanban-column").forEach(c=>c.classList.remove("drag-over"));});
       // Clique simples: dblclick não existe em toque. Arrastar não dispara
@@ -2293,6 +2874,8 @@
     if(type==="project") return modalFrame("Novo projeto","Transforme um fechamento em uma estrutura de entrega.",`<form id="modal-form" class="form-grid"><div class="form-group"><label class="label">Cliente</label><input class="input" name="client" required /></div><div class="form-group"><label class="label">Projeto</label><input class="input" name="name" required /></div><div class="form-group"><label class="label">Prazo</label><input class="input" name="due" type="date" value="2026-08-30" /></div><div class="form-group"><label class="label">Valor</label><input class="input" name="value" type="number" value="0" /></div><div class="form-group full"><label class="label">Descrição</label><textarea class="textarea" name="description"></textarea></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-project">Criar projeto</button>`);
     if(type==="project-details") { const p=state.data.projects.find(x=>x.id===id); const pr=projectProgress(p); const tasks=state.data.tasks.filter(t=>t.projectId===p.id); return modalFrame(p.name,`${p.client} · entrega ${shortDate(p.due)}`,`<div class="grid grid-2"><div class="card card-pad"><div class="contact-label">Progresso</div><div class="contact-value">${pr.pct}% ${pr.derived?`(${pr.done} de ${pr.total} tarefas)`:"(sem tarefas vinculadas)"}</div></div><div class="card card-pad"><div class="contact-label">Valor</div><div class="contact-value">${money(p.value)}</div></div></div><div class="progress" style="margin-top:14px"><span style="width:${pr.pct}%"></span></div><div class="contact-section"><div class="contact-label">Tarefas do projeto</div>${tasks.length?`<div class="task-list" style="margin-top:10px">${tasks.map(taskItem).join("")}</div>`:`<p class="text-muted" style="font-size:11px;margin-top:8px">Nenhuma tarefa vinculada. O progresso deste projeto ainda é manual.</p>`}</div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-primary" data-action="new-task">${icon("plus")} Nova tarefa</button>`); }
     if(type==="task") { const team=state.data.team||[]; return modalFrame("Nova tarefa","Toda tarefa pertence a um projeto e tem um responsável.",`<form id="modal-form" class="form-grid"><div class="form-group full"><label class="label">Título</label><input class="input" name="title" required /></div><div class="form-group"><label class="label">Projeto</label><select class="select" name="projectId">${state.data.projects.map(p=>`<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Responsável</label><select class="select" name="assignee"><option value="">A designar</option>${team.map(m=>`<option value="${m.id}">${escapeHtml(m.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Prazo</label><input class="input" name="due" type="date" value="${todayISO()}" /></div><div class="form-group"><label class="label">Prioridade</label><select class="select" name="priority"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option></select></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-task">Criar tarefa</button>`); }
+    if(type==="client") { const c=(state.data.clients||[]).find(x=>x.id===id); return modalFrame(c?`Editar ${c.company}`:"Novo cliente fechado","Implantação, parcelas, mensalidade e prazo de entrega.",clientForm(c||{}),`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-client">${c?"Salvar alterações":"Cadastrar cliente"}</button>`); }
+    if(type==="client-details") { const c=(state.data.clients||[]).find(x=>x.id===id); if(!c) return modalFrame("Cliente","","<p>Cliente não encontrado.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`); return modalFrame(c.company,`${c.service||"Serviço a definir"} · ${clientStage(c.stage).label}`,clientDetails(c),`<button class="btn btn-secondary" data-action="close-modal">Fechar</button>${c.phone?`<button class="btn btn-secondary" data-action="client-whatsapp">${icon("send")} WhatsApp</button>`:""}<button class="btn btn-primary" data-action="edit-client">${icon("edit")} Editar</button>`); }
     if(type==="incoming") return modalFrame("Simular mensagem recebida","Teste o chatbot por regras sem conectar o WhatsApp.",`<form id="modal-form"><label class="label">Mensagem do cliente</label><textarea class="textarea" name="message" required>Quanto custa um site para minha empresa?</textarea></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="simulate-message">Processar mensagem</button>`);
     if(type==="prospect-approach") {
       const p=findProspect(id); if(!p) return modalFrame("Preparar abordagem","","<p>Prospect não encontrado.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`);
@@ -2304,7 +2887,7 @@
         `<button class="btn btn-ghost" data-action="save-prospect-approach" data-prospect="${p.id}">${icon('check')} Salvar</button><button class="btn btn-secondary" data-action="generate-prospect-approach" data-prospect="${p.id}">${icon('spark')} Gerar com Claude</button><button class="btn btn-primary" data-action="open-prospect-whatsapp" data-prospect="${p.id}" ${wa?'':'disabled'}>${icon('send')} Abrir WhatsApp</button>`);
     }
     if(type==="proposal-preview") { const p=state.data.proposals.find(x=>x.id===id); return modalFrame("Proposta comercial",`${p.client} · validade até ${shortDate(p.validUntil)}`,`<div style="padding:8px 0"><span class="eyebrow">Achilles Media</span><h2 class="proposal-preview-title">${escapeHtml(p.service)}</h2><p class="text-muted" style="line-height:1.7">Projeto desenvolvido para posicionar a ${escapeHtml(p.client)} com uma entrega clara, responsiva e orientada a resultado.</p><div class="card card-pad" style="margin-top:18px"><div class="flex justify-between"><span>Investimento do projeto</span><strong class="text-gold" style="font-size:22px">${money(p.value)}</strong></div></div><p class="text-muted" style="font-size:10px;line-height:1.6;margin-top:18px">O texto definitivo poderá ser gerado por IA, mas valores e serviços sempre virão do banco de dados.</p></div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-primary" data-action="download-proposal" data-proposal="${p.id}">${icon("download")} Salvar HTML</button>`); }
-    if(type==="lead-details") { const l=state.data.leads.find(x=>x.id===id); if(!l) return modalFrame("Lead","","<p>Lead não encontrado.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`); return modalFrame(l.company,`${l.contact}${l.phone?` · ${l.phone}`:''}`,`<div class="form-group"><label class="label">Etapa do pipeline</label><div class="stage-picker">${LEAD_STAGES.map(s=>`<button type="button" class="stage-chip ${l.stage===s.id?'active':''}" data-move-stage="${s.id}" data-lead="${l.id}" aria-pressed="${l.stage===s.id?'true':'false'}"><span class="stage-dot" style="background:${s.color}"></span>${escapeHtml(s.short)}</button>`).join('')}</div></div><div class="grid grid-2"><div class="card card-pad"><div class="contact-label">Serviço</div><div class="contact-value">${escapeHtml(l.service)}</div></div><div class="card card-pad"><div class="contact-label">Valor</div><div class="contact-value">${money(l.value)}</div></div><div class="card card-pad"><div class="contact-label">Score</div><div class="contact-value">${l.score}</div></div><div class="card card-pad"><div class="contact-label">Próxima ação</div><div class="contact-value">${escapeHtml(l.nextAction)}</div></div></div><div class="contact-section"><div class="contact-label">Contexto</div><div class="contact-value text-muted">${escapeHtml(l.notes)}</div></div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-primary" data-action="manual-message" data-lead="${l.id}" ${l.phone?'':'disabled'}>${icon("send")} Abrir WhatsApp</button>`); }
+    if(type==="lead-details") { const l=state.data.leads.find(x=>x.id===id); if(!l) return modalFrame("Lead","","<p>Lead não encontrado.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`); return modalFrame(l.company,`${l.contact}${l.phone?` · ${l.phone}`:''}`,`<div class="form-group"><label class="label">Etapa do pipeline</label><div class="stage-picker">${LEAD_STAGES.map(s=>`<button type="button" class="stage-chip ${l.stage===s.id?'active':''}" data-move-stage="${s.id}" data-lead="${l.id}" aria-pressed="${l.stage===s.id?'true':'false'}"><span class="stage-dot" style="background:${s.color}"></span>${escapeHtml(s.short)}</button>`).join('')}</div></div><div class="grid grid-2"><div class="card card-pad"><div class="contact-label">Serviço</div><div class="contact-value">${escapeHtml(l.service)}</div></div><div class="card card-pad"><div class="contact-label">Valor</div><div class="contact-value">${money(l.value)}</div></div><div class="card card-pad"><div class="contact-label">Score</div><div class="contact-value">${l.score}</div></div><div class="card card-pad"><div class="contact-label">Próxima ação</div><div class="contact-value">${escapeHtml(l.nextAction)}</div></div></div><div class="contact-section"><div class="contact-label">Contexto</div><div class="contact-value text-muted">${escapeHtml(l.notes)}</div></div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button>${l.stage==="won"&&!(state.data.clients||[]).some(c=>c.leadId===l.id)?`<button class="btn btn-secondary" data-action="lead-to-client" data-lead="${l.id}">${icon("briefcase")} Levar para Clientes</button>`:""}<button class="btn btn-primary" data-action="manual-message" data-lead="${l.id}" ${l.phone?'':'disabled'}>${icon("send")} Abrir WhatsApp</button>`); }
     if(type==="connection") { const info={supabase:["Supabase","Informe URL e chave pública no config.js, execute o schema SQL e desative demoMode."],whatsapp:["WhatsApp Cloud API","Opcional. O envio assistido já funciona sem API. Quando ativar a Cloud API, configure as variáveis Meta no Netlify."],ai:["Claude API","Defina AI_PROVIDER=anthropic, AI_MODEL=claude-haiku-4-5 e ANTHROPIC_API_KEY no Netlify. Nenhuma chave fica no navegador."]}[id]; return modalFrame(info[0],"Conexão preparada para ativação gradual.",`<div class="card card-pad"><div class="flex gap-12"><span class="metric-icon">${icon("link")}</span><div><strong>${info[0]}</strong><p class="text-muted" style="font-size:11px;line-height:1.65">${info[1]}</p></div></div></div><p class="text-muted" style="font-size:10px;line-height:1.6;margin-top:14px">Consulte docs/GUIA_IMPLEMENTACAO.md para o passo a passo completo.</p>`,`<button class="btn btn-primary" data-action="close-modal">Entendi</button>`); }
     return modalFrame("Achilles Command","",`<p>Conteúdo indisponível.</p>`,`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`);
   }
@@ -2312,6 +2895,7 @@
   function modalFrame(title,subtitle,body,actions) { return `<div class="modal"><div class="modal-head"><div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(subtitle)}</p></div><button class="close-btn" data-action="close-modal">${icon("close")}</button></div><div class="modal-body">${body}</div><div class="modal-actions">${actions}</div></div>`; }
 
   function bindModalEvents(type,id) {
+    if(type==="client"||type==="client-details") bindClientModal(type,id);
     document.querySelector('[data-action="save-lead"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const lead={id:uid("lead"),company:f.get("company"),contact:f.get("contact"),phone:f.get("phone"),email:"",service:f.get("service"),source:f.get("source"),stage:"new",value:Number(f.get("value")),lastContact:todayISO(),nextAction:"Realizar diagnóstico",notes:f.get("notes")};lead.score=window.AchillesCore?window.AchillesCore.scoreLead(lead):60;state.data.leads.unshift(lead);logActivity("Lead cadastrado",`${lead.company} entrou no pipeline com score ${lead.score}.`);saveData();syncRecord("leads",lead);closeModal();toast("Lead cadastrado",`${lead.company} entrou no pipeline.`);if(state.route==="leads")renderCurrentPage();});
     document.querySelector('[data-action="save-campaign"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));let c=state.data.campaigns.find(x=>x.id===id);if(c){c.name=f.get("name");c.audience=f.get("audience");c.message=f.get("message");}else{c={id:uid("camp"),name:f.get("name"),audience:f.get("audience"),message:f.get("message"),status:"draft",total:state.data.leads.filter(l=>l.stage!=="lost").length,sent:0,replies:0,createdAt:todayISO()};state.data.campaigns.unshift(c);}saveData();syncRecord("campaigns",c);closeModal();toast("Campanha salva",`${c.name} está pronta para revisão.`);renderCurrentPage();});
     document.querySelector('[data-action="save-proposal"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const lead=state.data.leads.find(l=>l.id===f.get("leadId"));const p={id:uid("prop"),leadId:lead.id,client:lead.company,service:f.get("service"),value:Number(f.get("value")),status:"draft",validUntil:f.get("validUntil"),createdAt:todayISO()};state.data.proposals.unshift(p);lead.stage="proposal";logActivity("Proposta criada",`${p.client} · ${p.service} · ${money(p.value)}.`);saveData();syncRecord("proposals",p);closeModal();toast("Proposta criada",`${p.client} foi movida para a etapa de proposta.`);renderCurrentPage();});
@@ -2334,6 +2918,7 @@
     });
     document.querySelector('[data-action="open-prospect-whatsapp"]')?.addEventListener("click",e=>{const pid=e.currentTarget.dataset.prospect;saveApproachDraft(pid);openProspectWhatsApp(pid,document.getElementById('prospect-approach-text')?.value||'');closeModal();});
     document.querySelector('[data-action="manual-message"]')?.addEventListener("click",e=>{const l=state.data.leads.find(x=>x.id===e.currentTarget.dataset.lead);openWhatsApp(l.phone,`${greeting()}, ${l.contact.split(" ")[0]}. Posso te atualizar sobre o próximo passo da ${l.company}?`,l.id);});
+    document.querySelector('[data-action="lead-to-client"]')?.addEventListener("click",e=>{const l=state.data.leads.find(x=>x.id===e.currentTarget.dataset.lead);if(!l)return;const me=currentUser();const c={id:uid("cli"),company:l.company,contact:l.contact,phone:l.phone,email:l.email,service:l.service,stage:"closed",setupValue:Number(l.value||0),setupInstallments:1,recurringItems:[],monthlyValue:0,closedAt:todayISO(),notes:l.notes||"",leadId:l.id,payments:[],vault:"",createdAt:new Date().toISOString(),createdBy:me.id,organizationId:me.orgId||null,owner:me.id==="local"?null:me.id};state.data.clients=[c,...(state.data.clients||[])];logActivity("Cliente cadastrado",`${c.company} veio do CRM (lead fechado).`,"client",c.id);saveData();syncRecord("clients",c);state.route="clients";state.clientsView.tab="overview";render();openModal("client",c.id);toast("Cliente criado","Complete parcelas e mensalidade.");});
     document.querySelectorAll("[data-move-stage]").forEach(b=>b.addEventListener("click",()=>{moveLeadStage(b.dataset.lead,b.dataset.moveStage);closeModal();renderCurrentPage();}));
   }
 
@@ -2383,6 +2968,24 @@
     const el=document.createElement("div");el.className="toast";el.innerHTML=`<strong>${escapeHtml(title)}</strong><span>${escapeHtml(message)}</span>`;stack.appendChild(el);setTimeout(()=>el.remove(),4200);
   }
 
+  /* Link de convite ou de recuperação de senha: o Supabase lê o token do
+     endereço e abre a sessão; falta só a pessoa escolher a senha. */
+  async function boot() {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const linkType = hash.get("type");
+    if (hash.get("error_description")) {
+      history.replaceState(null, "", location.pathname);
+      setTimeout(() => toast("Link inválido ou expirado", "Peça um novo convite ou use Esqueci minha senha."), 300);
+    }
+    if (supabaseClient && (linkType === "invite" || linkType === "recovery")) {
+      const { data } = await supabaseClient.auth.getSession();
+      if (data?.session) { await loadIdentity(); state.needsPassword = true; }
+    } else if (supabaseClient && state.loggedIn) {
+      await loadIdentity();
+    }
+    render();
+  }
+
   bindExtensionBridge();
-  render();
+  boot();
 })();

@@ -1315,3 +1315,69 @@ h1, h2, h3, h4,
    Continuam rolando na horizontal, com inércia no iOS e sem arrastar a
    página junto. */
 .table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+
+/* --- Clientes fechados ---------------------------------------------------- */
+.kanban.kanban-5 { grid-template-columns: repeat(5, minmax(235px, 1fr)); }
+.kanban-sub { margin: -6px 2px 4px; color: var(--muted); font-size: 10px; }
+.client-money { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.client-money > div { padding: 8px 10px; border-radius: 10px; background: rgba(245, 241, 230, 0.03); border: 1px solid var(--border-soft); }
+.client-money span { display: block; color: var(--muted); font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; }
+.client-money strong { display: block; margin-top: 3px; color: var(--gold-light); font-size: 12px; }
+.client-money small { color: var(--muted); font-size: 9.5px; }
+.client-card .lead-meta { flex-wrap: wrap; align-items: center; }
+
+.client-tabs { display: flex; gap: 4px; margin: -4px 0 18px; overflow-x: auto; border-bottom: 1px solid var(--border-soft); }
+.client-tabs button {
+  flex: 0 0 auto; padding: 9px 12px; border: 0; border-bottom: 2px solid transparent; background: none;
+  color: var(--muted); font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.client-tabs button:hover { color: var(--text); }
+.client-tabs button.active { color: var(--gold-light); border-bottom-color: var(--gold); }
+
+.pay-list { display: flex; flex-direction: column; margin-top: 8px; }
+.pay-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border-soft); }
+.pay-row:first-child { border-top: 0; }
+.pay-check {
+  width: 24px; height: 24px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 7px;
+  border: 1.5px solid var(--border-strong); background: transparent; color: #14100a; cursor: pointer;
+}
+.pay-check:hover { border-color: var(--gold); }
+.pay-check.on { background: var(--gold-grad); border-color: var(--gold); }
+.pay-info { flex: 1; min-width: 0; }
+.pay-info strong { display: block; font-size: 12px; }
+.pay-info span { color: var(--muted); font-size: 10.5px; }
+.pay-row.paid .pay-info strong, .pay-row.paid .pay-value { color: var(--muted); }
+.pay-value { font-size: 12px; white-space: nowrap; }
+.pay-due { padding: 1px 4px; border: 1px solid var(--border-soft); border-radius: 6px; background: transparent; color: var(--text-soft); font: inherit; font-size: 10.5px; color-scheme: dark; }
+
+.vault-wrap { position: relative; }
+.vault-text { min-height: 260px; font-family: var(--font-mono); font-size: 12px; line-height: 1.7; white-space: pre-wrap; }
+.vault-wrap:not(.open) .vault-text { filter: blur(6px); pointer-events: none; user-select: none; }
+.vault-cover {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  border: 0; border-radius: 12px; background: rgba(12, 11, 9, 0.35); color: var(--gold-light); font: inherit; font-size: 12px; cursor: pointer;
+}
+
+.file-drop {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px; text-align: center;
+  border: 1.5px dashed var(--border-strong); border-radius: 14px; color: var(--gold-light); cursor: pointer;
+}
+.file-drop:hover { background: var(--gold-softer); }
+.file-drop span { color: var(--muted); font-size: 10.5px; }
+.file-list { margin-top: 14px; }
+.file-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border-soft); }
+.file-row:first-child { border-top: 0; }
+.file-info { flex: 1; min-width: 0; }
+.file-info strong { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-info span { color: var(--muted); font-size: 10.5px; }
+
+.recurring-row { display: grid; grid-template-columns: 1fr 130px 38px; gap: 8px; margin-top: 6px; }
+.recurring-row:first-child { margin-top: 0; }
+
+@media (max-width: 860px) {
+  .kanban.kanban-5 { grid-template-columns: none; }
+}
+@media (max-width: 640px) {
+  .recurring-row { grid-template-columns: 1fr 100px 38px; }
+  .client-tabs { margin-inline: -16px; padding-inline: 12px; }
+}
