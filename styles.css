@@ -1381,3 +1381,16 @@ h1, h2, h3, h4,
   .recurring-row { grid-template-columns: 1fr 100px 38px; }
   .client-tabs { margin-inline: -16px; padding-inline: 12px; }
 }
+
+/* --- Propostas e dashboard ------------------------------------------------ */
+.kanban.kanban-4 { grid-template-columns: repeat(4, minmax(235px, 1fr)); }
+.dash-pay, .dash-delivery { cursor: pointer; }
+.dash-pay:hover .pay-info strong, .dash-delivery:hover strong { color: var(--gold-light); }
+.dash-delivery { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 0; border-top: 1px solid var(--border-soft); }
+.dash-delivery:first-of-type { border-top: 0; }
+.dash-delivery strong { display: block; font-size: 12px; }
+.dash-delivery span { color: var(--muted); font-size: 10.5px; }
+.dash-delivery em { font-style: normal; }
+@media (max-width: 860px) {
+  .kanban.kanban-4 { grid-template-columns: none; }
+}

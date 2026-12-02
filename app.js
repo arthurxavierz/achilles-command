@@ -165,6 +165,7 @@
     me: null,
     needsPassword: false,
     clientsView: { search: "", showCancelled: false },
+    proposalsView: { showClosed: false, tab: "overview" },
     modal: null,
     assistantMessages: [],
     prospecting: { mode: "places", results: [], origin: null, query: "", city: "", state: "MG", country: "BR", radiusKm: 20, limit: 30, loading: false, view: "split", filters: { contact: [], fit: [] } },
@@ -359,11 +360,11 @@
       conversations:['id','organization_id','lead_id','name','company','phone','status','unread','last_at','summary','messages','created_at'],
       campaigns:['id','organization_id','name','status','audience','message','total','sent','replies','created_at'],
       projects:['id','organization_id','client','name','status','progress','due','value','description','created_at'],
-      proposals:['id','organization_id','lead_id','client','service','value','status','valid_until','content','created_at'],
+      proposals:['id','organization_id','lead_id','client','service','value','status','valid_until','content','contact','phone','email','setup_installments','recurring_items','monthly_value','sent_at','client_id','notes','created_at'],
       tasks:['id','organization_id','title','project_id','project','assignee','due','priority','done','created_at'],
       automations:['id','organization_id','name','description','active','executions','success','last_run','webhook','created_at'],
       services:['id','organization_id','name','base_price','description','active','created_at'],
-      clients:['id','organization_id','company','contact','phone','email','document','city','service','description','stage','setup_value','setup_status','setup_paid','setup_installments','recurring_items','vault','payments','monthly_value','billing_day','recurring_start','closed_at','due','delivered_at','site_url','owner','lead_id','notes','created_at'],
+      clients:['id','organization_id','company','contact','phone','email','document','city','service','description','stage','setup_value','setup_status','setup_paid','setup_installments','recurring_items','vault','payments','monthly_value','billing_day','recurring_start','closed_at','due','delivered_at','site_url','owner','lead_id','proposal_id','notes','created_at'],
       activities:['id','organization_id','title','description','time_label','metadata','actor_name','entity','entity_id','created_at']
     };
     if (!allowed[table]) return copy;
@@ -413,10 +414,7 @@
     { title:"Visão geral", items:[{id:"dashboard", label:"Dashboard", icon:"dashboard"}] },
     { title:"Comercial", items:[
       {id:"prospecting", label:"Captação", icon:"target"},
-      {id:"leads", label:"CRM e leads", icon:"users"},
-      {id:"messages", label:"Conversas", icon:"message", badge:() => state.data.conversations.reduce((n,c)=>n+(c.unread||0),0)},
-      {id:"campaigns", label:"Campanhas", icon:"send"},
-      {id:"proposals", label:"Propostas", icon:"file"}
+      {id:"proposals", label:"Propostas", icon:"file", badge:() => (state.data.proposals||[]).filter(p => p.status === "accepted" && !p.clientId).length}
     ]},
     { title:"Operação", items:[
       {id:"clients", label:"Clientes", icon:"briefcase", badge:() => (state.data.clients||[]).filter(c => clientIsLate(c)).length},
@@ -433,7 +431,7 @@
     leads:["Pipeline comercial", "CRM e leads"],
     messages:["Atendimento", "Conversas"],
     campaigns:["Comunicação", "Campanhas"],
-    proposals:["Comercial", "Propostas"],
+    proposals:["Comercial", "Propostas enviadas"],
     clients:["Carteira", "Clientes fechados"],
     projects:["Entrega", "Projetos"],
     automations:["Infraestrutura", "Integrações"],
@@ -462,7 +460,7 @@
           <div class="login-copy">
             <span class="eyebrow">Tecnologia para execução</span>
             <h1>Sua operação em um <span>único comando.</span></h1>
-            <p>Leads, conversas, propostas, projetos e automações conectados em uma central privada da Achilles Media.</p>
+            <p>Captação, propostas, clientes, entregas e recebimentos em uma central privada da Achilles Media.</p>
           </div>
           <div class="login-proof">
             <div class="proof-item"><strong>1 painel</strong><span>Para toda a gestão</span></div>
@@ -571,7 +569,7 @@
               <div><div class="page-kicker">${kicker}</div><h1 class="page-title">${title}</h1></div>
             </div>
             <div class="top-actions">
-              <button class="btn btn-secondary btn-sm quick-lead-btn" data-action="quick-lead" aria-label="Novo lead">${icon("plus")}<span class="quick-lead-label"> Novo lead</span></button>
+              <button class="btn btn-secondary btn-sm quick-lead-btn" data-action="quick-lead" aria-label="Nova proposta">${icon("plus")}<span class="quick-lead-label"> Nova proposta</span></button>
               <button class="icon-btn" data-action="notifications" aria-label="Notificações">${icon("bell")}</button>
               <button class="avatar-btn" data-action="profile" title="${escapeHtml(currentUser().email || currentUser().name)}"><span class="avatar">${escapeHtml(currentUser().initials)}</span><span class="avatar-name">${escapeHtml(currentUser().name)}</span></button>
             </div>
@@ -590,7 +588,7 @@
     }));
     document.getElementById("mobile-menu")?.addEventListener("click", () => { state.mobileOpen = !state.mobileOpen; render(); });
     document.getElementById("mobile-overlay")?.addEventListener("click", () => { state.mobileOpen = false; render(); });
-    document.querySelector('[data-action="quick-lead"]')?.addEventListener("click", () => openModal("lead"));
+    document.querySelector('[data-action="quick-lead"]')?.addEventListener("click", () => openModal("proposal"));
     document.querySelector('[data-action="notifications"]')?.addEventListener("click", () => toast("Tudo sob controle", "Você possui 3 pontos para revisar hoje."));
     document.querySelector('[data-action="profile"]')?.addEventListener("click", () => {
       state.route = "settings"; state.settingsTab = "access"; render();
@@ -599,45 +597,9 @@
 
   function renderCurrentPage() {
     const content = document.getElementById("page-content");
-    const pages = { dashboard:dashboardPage, clients:clientsPage, prospecting:prospectingPage, leads:leadsPage, messages:messagesPage, campaigns:campaignsPage, proposals:proposalsPage, projects:projectsPage, automations:automationsPage, assistant:assistantPage, settings:settingsPage };
+    const pages = { dashboard:dashboardPage, clients:clientsPage, prospecting:prospectingPage, proposals:proposalsPage, projects:projectsPage, automations:automationsPage, assistant:assistantPage, settings:settingsPage };
     content.innerHTML = (pages[state.route] || dashboardPage)();
     bindPageEvents();
-  }
-
-  function dashboardPage() {
-    const openLeads = state.data.leads.filter(l => !["won","lost"].includes(l.stage));
-    const pipelineValue = openLeads.reduce((s,l)=>s+Number(l.value||0),0);
-    const wonValue = state.data.leads.filter(l=>l.stage==="won").reduce((s,l)=>s+Number(l.value||0),0);
-    const conversion = Math.round(state.data.leads.filter(l=>l.stage==="won").length / Math.max(state.data.leads.length,1) * 100);
-    const pending = state.data.tasks.filter(t=>!t.done).length;
-    return `
-      <section class="hero">
-        <div class="hero-grid">
-          <div><span class="eyebrow">Operação em movimento</span><h2>Execute melhor. <span>Decida com contexto.</span></h2><p>O Achilles Command reúne captação, comercial, atendimento e projetos. As integrações rodam diretamente pelas funções seguras do próprio sistema.</p></div>
-          <div class="hero-actions"><button class="btn btn-primary" data-action="open-campaign">${icon("send")} Preparar campanha</button><button class="btn btn-secondary" data-route="assistant">${icon("spark")} Consultar assistente</button></div>
-        </div>
-      </section>
-      <div class="grid grid-4 mt-18">
-        ${metric("users","Leads ativos",openLeads.length,"+18%","Novos e em andamento")}
-        ${metric("money","Pipeline",money(pipelineValue),"+12%","Potencial em negociação")}
-        ${metric("trend","Receita fechada",money(wonValue),"+26%","Oportunidades ganhas")}
-        ${metric("clock","Pendências",pending,"-2","Tarefas em aberto",true)}
-      </div>
-      <div class="grid grid-3 mt-18">
-        <article class="card card-pad" style="grid-column:span 2">
-          <div class="card-head"><div><h3 class="card-title">Movimento comercial</h3><p class="card-subtitle">Evolução de oportunidades nos últimos sete períodos.</p></div><span class="tag gold">${conversion}% conversão</span></div>
-          ${renderChart()}
-        </article>
-        <article class="card card-pad">
-          <div class="card-head"><div><h3 class="card-title">Próximas ações</h3><p class="card-subtitle">O que merece atenção agora.</p></div><button class="btn btn-ghost btn-sm" data-route="projects">Ver tudo</button></div>
-          <div class="task-list">${state.data.tasks.slice(0,4).map(taskItem).join("")}</div>
-        </article>
-      </div>
-      <div class="grid grid-3 mt-18">
-        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Pipeline por etapa</h3><p class="card-subtitle">Distribuição atual dos leads.</p></div></div>${pipelineSummary()}</article>
-        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Projetos ativos</h3><p class="card-subtitle">Progresso das entregas prioritárias.</p></div></div>${state.data.projects.slice(0,3).map(p=>{const pr=projectProgress(p);return `<div style="margin-top:15px"><div class="flex justify-between"><strong style="font-size:11px">${escapeHtml(p.name)}</strong><span class="text-muted" style="font-size:10px">${pr.pct}%${pr.derived?` · ${pr.done}/${pr.total}`:""}</span></div><div class="progress" style="margin-top:8px"><span style="width:${pr.pct}%"></span></div></div>`}).join("")}</article>
-        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Atividade recente</h3><p class="card-subtitle">Ações registradas pelo sistema.</p></div></div><div class="activity-list">${state.data.activities.slice(0,5).map(a=>`<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description||"")}${actorOf(a)?` <span class="text-muted">· ${escapeHtml(actorOf(a))}</span>`:""}</p></div><span class="activity-time">${escapeHtml(timeAgo(a.at||a.createdAt)||a.time||"")}</span></div>`).join("")}</div></article>
-      </div>`;
   }
 
   function metric(iconName, label, value, change, description, down=false) {
@@ -1448,7 +1410,8 @@
     document.addEventListener('achilles:add-crm', e => {
       const { prospectId } = e.detail || {};
       const p = findProspect(prospectId);
-      if (p && !p.crmLeadId) addProspectToCrm(prospectId);
+      // O CRM de prospectados saiu: o fluxo começa na proposta.
+      if (p) toast('Sem CRM de prospectados', `Quando ${p.name} pedir proposta, cadastre em Propostas.`);
     });
   }
 
@@ -1508,7 +1471,6 @@
       <div class="prospect-actions">
         ${p.website?`<button class="btn btn-ghost btn-sm" data-action="enrich-prospect" data-prospect="${p.id}">${icon('refresh')} Enriquecer</button>`:''}
         <button class="btn btn-secondary btn-sm" data-action="prospect-approach" data-prospect="${p.id}">${icon('edit')} Abordagem</button>
-        <button class="btn ${saved||wa?'btn-secondary':'btn-primary'} btn-sm" data-action="prospect-crm" data-prospect="${p.id}" ${saved?'disabled':''}>${saved?icon('check'):icon('plus')} ${saved?'No CRM':'Adicionar ao CRM'}</button>
         ${wa?`<button class="btn btn-primary btn-sm" data-action="prospect-whatsapp" data-prospect="${p.id}" title="${escapeHtml(p.approachMessage?'Abre com a mensagem que você salvou':'Abre com a abordagem padrão do melhor encaixe')}">${icon('send')} WhatsApp</button>`:''}
       </div>
     </article>`;
@@ -2155,10 +2117,6 @@
     return `<article class="card campaign-card"><div class="campaign-header"><div><div class="campaign-title">${escapeHtml(c.name)}</div><div class="card-subtitle">${escapeHtml(c.audience)}</div></div><span class="tag ${c.status==="completed"?"gold":c.status==="ready"?"info":""}">${status}</span></div><p class="campaign-copy">${escapeHtml(c.message)}</p><div class="campaign-stats"><div class="campaign-stat"><strong>${c.total}</strong><span>Contatos</span></div><div class="campaign-stat"><strong>${c.sent}</strong><span>Enviadas</span></div><div class="campaign-stat"><strong>${c.replies}</strong><span>Respostas</span></div></div><div class="flex gap-8" style="margin-top:14px"><button class="btn btn-secondary btn-sm" data-campaign="${c.id}" data-action="edit-campaign">${icon("edit")} Editar</button><button class="btn btn-primary btn-sm" data-campaign="${c.id}" data-action="run-campaign">${icon("play")} Preparar fila</button></div></article>`;
   }
 
-  function proposalsPage() {
-    return `<div class="toolbar"><div><h2 class="card-title">Propostas comerciais</h2><p class="card-subtitle">Valores seguem a tabela de serviços. A IA futura cuidará somente da redação.</p></div><button class="btn btn-primary btn-sm" data-action="new-proposal">${icon("plus")} Nova proposta</button></div><article class="card card-pad"><div class="table-wrap"><table class="table"><thead><tr><th>Cliente</th><th>Serviço</th><th>Valor</th><th>Validade</th><th>Status</th><th>Ações</th></tr></thead><tbody>${state.data.proposals.map(p=>`<tr><td><strong>${escapeHtml(p.client)}</strong><br><span class="text-muted">Criada em ${shortDate(p.createdAt)}</span></td><td>${escapeHtml(p.service)}</td><td><strong>${money(p.value)}</strong></td><td>${shortDate(p.validUntil)}</td><td><span class="tag ${p.status==="sent"?"info":p.status==="review"?"warning":""}">${p.status==="sent"?"Enviada":p.status==="review"?"Revisão":"Rascunho"}</span></td><td><div class="flex gap-8"><button class="btn btn-secondary btn-sm" data-action="preview-proposal" data-proposal="${p.id}">${icon("file")} Visualizar</button><button class="btn btn-primary btn-sm" data-action="send-proposal" data-proposal="${p.id}">${icon("send")} Preparar envio</button></div></td></tr>`).join("")}</tbody></table></div></article>`;
-  }
-
   function projectsPage() {
     const columns = [{id:"planning",label:"Planejamento"},{id:"active",label:"Em produção"},{id:"review",label:"Revisão"},{id:"waiting",label:"Aguardando cliente"}];
     return `<div class="toolbar"><div><h2 class="card-title">Projetos e entregas</h2><p class="card-subtitle">Visão simples de prazo, progresso e valor por cliente.</p></div><div class="toolbar-right"><button class="btn btn-secondary btn-sm" data-action="new-task">${icon("plus")} Nova tarefa</button><button class="btn btn-primary btn-sm" data-action="new-project">${icon("plus")} Novo projeto</button></div></div><div class="grid grid-4">${columns.map(col=>`<section class="kanban-column" style="min-height:480px"><div class="kanban-head"><div class="kanban-title"><span class="stage-dot" style="background:var(--gold)"></span>${col.label}</div><span class="kanban-count">${state.data.projects.filter(p=>p.status===col.id).length}</span></div>${state.data.projects.filter(p=>p.status===col.id).map(projectCard).join("")}</section>`).join("")}</div>`;
@@ -2302,14 +2260,14 @@
 
   /* --- anexos -------------------------------------------------------------
      Bucket privado no Supabase Storage. A pasta começa pelo id da
-     organização, que é o que a política de acesso confere. */
+     organização, que é o que a política de acesso confere. Cliente e proposta
+     usam <org>/<id>; os prefixos cli_ e prop_ não se misturam. */
   function clientFolder(c) {
     const org = c.organizationId || c.organization_id;
     return org ? `${org}/${c.id}` : null;
   }
 
-  async function listClientFiles(c) {
-    const folder = clientFolder(c);
+  async function listFolder(folder) {
     if (!supabaseClient || !folder) return null;
     const { data, error } = await supabaseClient.storage.from(CLIENT_BUCKET).list(folder, { sortBy: { column: "created_at", order: "desc" } });
     if (error) { console.warn("Falha ao listar anexos", error); return []; }
@@ -2323,34 +2281,42 @@
     return `${base}${ext}`;
   }
 
-  async function uploadClientFiles(c, files) {
-    const folder = clientFolder(c);
-    if (!folder) return toast("Anexos indisponíveis", "Salve o cliente com o sistema conectado ao banco para anexar arquivos.");
+  async function uploadToFolder(folder, files, record, entity, label) {
+    if (!folder) return toast("Anexos indisponíveis", "Salve o registro com o sistema conectado ao banco para anexar arquivos.");
+    let ok = 0;
     for (const file of files) {
       if (file.size > 25 * 1024 * 1024) { toast("Arquivo grande demais", `${file.name} passa de 25 MB.`); continue; }
-      const stamp = new Date().toISOString().slice(0, 10);
-      const path = `${folder}/${stamp}_${Date.now().toString(36)}_${safeFileName(file.name)}`;
+      const path = `${folder}/${todayISO()}_${Date.now().toString(36)}_${safeFileName(file.name)}`;
       const { error } = await supabaseClient.storage.from(CLIENT_BUCKET).upload(path, file, { contentType: file.type || undefined, upsert: false });
       if (error) { toast("Falha ao anexar", `${file.name}: ${error.message}`); continue; }
-      logActivity("Documento anexado", `${c.company}: ${file.name}.`, "client", c.id);
+      ok++;
+      logActivity("Documento anexado", `${label}: ${file.name}.`, entity, record.id);
     }
-    toast("Anexos salvos", "Os documentos ficam disponíveis para toda a equipe.");
+    if (ok) toast("Anexos salvos", "Os documentos ficam disponíveis para toda a equipe.");
   }
 
-  async function openClientFile(c, name) {
-    const { data, error } = await supabaseClient.storage.from(CLIENT_BUCKET).createSignedUrl(`${clientFolder(c)}/${name}`, 120);
-    if (error || !data?.signedUrl) return toast("Não foi possível abrir", error?.message || "Tente de novo.");
-    window.open(data.signedUrl, "_blank", "noopener");
+  async function renderFolderFiles(folder, record, entity, label) {
+    const box = document.getElementById("entity-files"); if (!box) return;
+    const files = await listFolder(folder);
+    if (files === null) return;
+    if (!files.length) { box.innerHTML = `<p class="text-muted" style="font-size:11px">Nenhum documento anexado.</p>`; return; }
+    box.innerHTML = files.map(f => `<div class="file-row"><span class="metric-icon">${icon("file", 16)}</span><div class="file-info"><strong>${escapeHtml(displayFileName(f.name))}</strong><span>${f.created_at ? dayLabel(f.created_at) : ""}${f.metadata?.size ? ` · ${Math.max(1, Math.round(f.metadata.size / 1024))} KB` : ""}</span></div><button class="btn btn-secondary btn-sm" data-file-open="${escapeHtml(f.name)}">${icon("external", 14)} Abrir</button><button class="icon-btn" data-file-delete="${escapeHtml(f.name)}" aria-label="Apagar anexo">${icon("trash", 14)}</button></div>`).join("");
+    box.querySelectorAll("[data-file-open]").forEach(b => b.addEventListener("click", async () => {
+      const { data, error } = await supabaseClient.storage.from(CLIENT_BUCKET).createSignedUrl(`${folder}/${b.dataset.fileOpen}`, 120);
+      if (error || !data?.signedUrl) return toast("Não foi possível abrir", error?.message || "Tente de novo.");
+      window.open(data.signedUrl, "_blank", "noopener");
+    }));
+    box.querySelectorAll("[data-file-delete]").forEach(b => b.addEventListener("click", async () => {
+      const name = b.dataset.fileDelete;
+      if (!confirm(`Apagar o anexo "${displayFileName(name)}"? Não dá para desfazer.`)) return;
+      const { error } = await supabaseClient.storage.from(CLIENT_BUCKET).remove([`${folder}/${name}`]);
+      if (error) return toast("Não foi possível apagar", error.message);
+      logActivity("Documento removido", `${label}: ${displayFileName(name)}.`, entity, record.id);
+      renderFolderFiles(folder, record, entity, label);
+    }));
   }
 
-  async function deleteClientFile(c, name) {
-    if (!confirm(`Apagar o anexo "${displayFileName(name)}"? Não dá para desfazer.`)) return;
-    const { error } = await supabaseClient.storage.from(CLIENT_BUCKET).remove([`${clientFolder(c)}/${name}`]);
-    if (error) return toast("Não foi possível apagar", error.message);
-    logActivity("Documento removido", `${c.company}: ${displayFileName(name)}.`, "client", c.id);
-  }
-
-  const displayFileName = name => String(name).replace(/^\d{4}-\d{2}-\d{2}_[a-z0-9]+_/, "");
+  const displayFileName = name => String(name).replace(/^\d{4}-\d{2}-\d{2}_([a-z0-9]+_)?/, "");
 
   function timeAgo(iso) {
     if (!iso) return "";
@@ -2455,10 +2421,10 @@
         <div class="vault-wrap ${state.clientsView.vaultOpen ? "open" : ""}"><textarea class="textarea vault-text" id="client-vault" spellcheck="false" placeholder="Hostinger: email / senha&#10;Instagram: usuário / senha&#10;Domínio no Registro.br: ...">${escapeHtml(c.vault || "")}</textarea>${state.clientsView.vaultOpen ? "" : `<button type="button" class="vault-cover" data-action="vault-reveal">${icon("lock")} Mostrar acessos</button>`}</div>
         <div class="flex gap-8" style="margin-top:10px;justify-content:flex-end"><button class="btn btn-primary btn-sm" data-action="vault-save" data-client="${c.id}">${icon("check")} Salvar anotações</button></div>`;
     } else if (tab === "files") {
-      body = `<label class="file-drop" for="client-file-input">${icon("upload", 22)}<strong>Anexar documentos</strong><span>Contrato, proposta assinada, briefing, logo. Até 25 MB cada.</span><input type="file" id="client-file-input" multiple hidden data-client="${c.id}" /></label>
-        <div id="client-files" class="file-list"><p class="text-muted" style="font-size:11px">${supabaseClient ? "Carregando anexos..." : "Anexos funcionam com o sistema conectado ao banco."}</p></div>`;
+      body = `<label class="file-drop" for="entity-file-input">${icon("upload", 22)}<strong>Anexar documentos</strong><span>Contrato, proposta assinada, briefing, logo. Até 25 MB cada.</span><input type="file" id="entity-file-input" multiple hidden /></label>
+        <div id="entity-files" class="file-list"><p class="text-muted" style="font-size:11px">${supabaseClient ? "Carregando anexos..." : "Anexos funcionam com o sistema conectado ao banco."}</p></div>`;
     } else if (tab === "history") {
-      body = `<div class="compose-row"><input class="input" id="client-note" placeholder="Ex.: enviei o layout; cliente pediu ajuste no menu" autocomplete="off" /><button class="btn btn-secondary" data-action="client-note" data-client="${c.id}">${icon("plus")}</button></div>
+      body = `<div class="compose-row"><input class="input" id="entity-note" placeholder="Ex.: enviei o layout; cliente pediu ajuste no menu" autocomplete="off" /><button class="btn btn-secondary" data-action="entity-note">${icon("plus")}</button></div>
         ${hist.length ? `<div class="activity-list" style="margin-top:14px">${hist.map(a => `<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description || "")}</p></div><span class="activity-time">${escapeHtml(actorOf(a) || "")}${actorOf(a) ? " · " : ""}${escapeHtml(timeAgo(a.at || a.createdAt) || a.time || "")}</span></div>`).join("")}</div>` : `<p class="text-muted" style="font-size:11px;margin-top:12px">Nada registrado ainda.</p>`}
         <p class="text-muted" style="font-size:10px;margin-top:14px">Cadastrado por ${escapeHtml(personName(c.createdBy, "-"))}${c.createdAt ? ` em ${dayLabel(c.createdAt)}` : ""}${c.updatedBy && c.updatedBy !== c.createdBy ? ` · última alteração por ${escapeHtml(personName(c.updatedBy))}` : ""}</p>`;
     } else {
@@ -2474,16 +2440,6 @@
         ${c.notes ? `<div class="contact-section"><div class="contact-label">Escopo e combinados</div><div class="contact-value text-muted" style="white-space:pre-line">${escapeHtml(c.notes)}</div></div>` : ""}`;
     }
     return `<div class="client-tabs" role="tablist">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "active" : ""}" data-client-tab="${id}">${label}</button>`).join("")}</div><div class="client-tab-body">${body}</div>`;
-  }
-
-  async function renderClientFiles(c) {
-    const box = document.getElementById("client-files"); if (!box) return;
-    const files = await listClientFiles(c);
-    if (files === null) return;
-    if (!files.length) { box.innerHTML = `<p class="text-muted" style="font-size:11px">Nenhum documento anexado.</p>`; return; }
-    box.innerHTML = files.map(f => `<div class="file-row"><span class="metric-icon">${icon("file", 16)}</span><div class="file-info"><strong>${escapeHtml(displayFileName(f.name))}</strong><span>${f.created_at ? dayLabel(f.created_at) : ""}${f.metadata?.size ? ` · ${Math.max(1, Math.round(f.metadata.size / 1024))} KB` : ""}</span></div><button class="btn btn-secondary btn-sm" data-file-open="${escapeHtml(f.name)}">${icon("external", 14)} Abrir</button><button class="icon-btn" data-file-delete="${escapeHtml(f.name)}" aria-label="Apagar anexo">${icon("trash", 14)}</button></div>`).join("");
-    box.querySelectorAll("[data-file-open]").forEach(b => b.addEventListener("click", () => openClientFile(c, b.dataset.fileOpen)));
-    box.querySelectorAll("[data-file-delete]").forEach(b => b.addEventListener("click", async () => { await deleteClientFile(c, b.dataset.fileDelete); renderClientFiles(c); }));
   }
 
   function clientForm(c = {}) {
@@ -2608,19 +2564,294 @@
       saveData(); syncRecord("clients", c);
       toast("Anotações salvas", c.company);
     });
-    const note = document.getElementById("client-note");
-    const addNote = () => { const text = note.value.trim(); if (!text) return; logActivity("Anotação", `${c.company}: ${text}`, "client", c.id); renderModal(); };
-    document.querySelector('[data-action="client-note"]')?.addEventListener("click", addNote);
-    note?.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
-    const fileInput = document.getElementById("client-file-input");
-    if (fileInput) {
-      renderClientFiles(c);
-      fileInput.addEventListener("change", async () => { const files = [...fileInput.files]; fileInput.value = ""; if (!files.length) return; await uploadClientFiles(c, files); renderClientFiles(c); });
-    }
+    bindEntityExtras(c, "client", clientFolder(c), c.company);
   }
 
   function bindRecurringRemove() {
     document.querySelectorAll('[data-action="remove-recurring"]').forEach(b => { b.onclick = () => { const rows = document.querySelectorAll(".recurring-row"); if (rows.length > 1) b.closest(".recurring-row").remove(); else b.closest(".recurring-row").querySelectorAll("input").forEach(i => i.value = ""); }; });
+  }
+
+  /* ---------------------------------------------------------------------
+     Propostas: é aqui que o fluxo começa. Quem ainda está só sendo
+     prospectado não entra no sistema como cliente; quem recebeu proposta
+     entra aqui, e a proposta fechada vira cliente com um clique.
+     --------------------------------------------------------------------- */
+  const PROPOSAL_STAGES = [
+    {id:"draft", label:"Rascunho", hint:"Ainda não enviada", color:"#837b6c"},
+    {id:"sent", label:"Enviada", hint:"Aguardando resposta", color:"#7fa9d8"},
+    {id:"review", label:"Negociando", hint:"Ajustando valor ou escopo", color:"#e08a3c"},
+    {id:"accepted", label:"Fechada", hint:"Virou cliente", color:"#5fc98b"},
+    {id:"rejected", label:"Recusada", hint:"Disse não", color:"#e5674e"},
+    {id:"expired", label:"Sem resposta", hint:"Esfriou", color:"#5d574c"}
+  ];
+  const proposalStage = id => PROPOSAL_STAGES.find(s => s.id === id) || PROPOSAL_STAGES[0];
+  const proposalOpen = p => ["draft","sent","review"].includes(p.status);
+
+  function proposalsPage() {
+    const all = state.data.proposals || [];
+    const open = all.filter(p => ["sent","review"].includes(p.status));
+    const decided = all.filter(p => ["accepted","rejected","expired"].includes(p.status));
+    const won = all.filter(p => p.status === "accepted");
+    const rate = decided.length ? Math.round(won.length / decided.length * 100) : 0;
+    const showClosed = state.proposalsView.showClosed;
+    const stages = PROPOSAL_STAGES.filter(s => showClosed || !["rejected","expired"].includes(s.id));
+    const lost = all.filter(p => ["rejected","expired"].includes(p.status)).length;
+    return `<div class="grid grid-4">
+        ${metric("file","Propostas abertas",open.length,`${all.filter(p=>p.status==="draft").length} rascunho${all.filter(p=>p.status==="draft").length===1?"":"s"}`,"Enviadas ou negociando")}
+        ${metric("money","Implantação em aberto",money(open.reduce((s,p)=>s+Number(p.value||0),0)),"","Soma das propostas abertas")}
+        ${metric("refresh","Mensalidade em aberto",money(open.reduce((s,p)=>s+monthlyOf(p),0)),"/mês","Se todas fecharem")}
+        ${metric("trend","Taxa de fechamento",`${rate}%`,`${won.length} de ${decided.length}`,"Entre as que já tiveram resposta")}
+      </div>
+      <div class="toolbar mt-18"><div class="toolbar-left"><div class="search-box">${icon("search")}<input class="input" id="proposal-search" placeholder="Buscar cliente ou serviço" /></div>${lost?`<button class="btn btn-ghost btn-sm" data-action="toggle-closed-proposals">${showClosed?"Esconder":"Ver"} recusadas e sem resposta (${lost})</button>`:""}</div><div class="toolbar-right"><button class="btn btn-primary btn-sm" data-action="new-proposal">${icon("plus")} Nova proposta</button></div></div>
+      ${all.length ? `<div class="kanban ${stages.length===4?"kanban-4":""}">${stages.map(st => { const list = all.filter(p => p.status === st.id); return `<section class="kanban-column" data-proposal-stage="${st.id}"><div class="kanban-head"><div class="kanban-title"><span class="stage-dot" style="background:${st.color}"></span>${st.label}</div><span class="kanban-count">${list.length}</span></div><p class="kanban-sub">${st.hint}</p>${list.map(proposalCard).join("")}</section>`; }).join("")}</div>`
+      : `<article class="card"><div class="empty-state">${icon("file",34)}<h3>Nenhuma proposta ainda</h3><p>Cadastre aqui toda proposta enviada, com implantação, mensalidade e o PDF. Quando fechar, ela vira cliente com um clique.</p><button class="btn btn-primary btn-sm" style="margin-top:16px" data-action="new-proposal">${icon("plus")} Nova proposta</button></div></article>`}`;
+  }
+
+  function proposalCard(p) {
+    const monthly = monthlyOf(p);
+    const when = p.sentAt || p.createdAt;
+    const stale = p.status === "sent" && when && (Date.now() - new Date(String(when).slice(0,10) + "T12:00:00")) / 86400000 > 10;
+    return `<article class="lead-card proposal-card" draggable="true" data-proposal-id="${p.id}">
+      <div class="lead-top"><div><div class="lead-company">${escapeHtml(p.client)}</div><div class="lead-contact">${escapeHtml(p.service || "Serviço a definir")}</div></div></div>
+      <div class="client-money"><div><span>Implantação</span><strong>${money(p.value)}</strong></div><div><span>Mensal</span><strong>${monthly?money(monthly):"-"}</strong></div></div>
+      <div class="lead-meta">${when?`<span class="${stale?"text-danger":""}">${p.status==="draft"?"Criada":"Enviada"} ${dayLabel(when)}${stale?" · cobrar retorno":""}</span>`:"<span></span>"}${p.clientId?`<span class="tag gold">Cliente</span>`:""}</div>
+    </article>`;
+  }
+
+  function moveProposalStage(id, status) {
+    const p = (state.data.proposals || []).find(x => x.id === id);
+    if (!p || p.status === status) return;
+    const from = proposalStage(p.status).label;
+    p.status = status;
+    if (status === "sent" && !p.sentAt) p.sentAt = todayISO();
+    logActivity("Proposta", `${p.client}: ${from} → ${proposalStage(status).label}.`, "proposal", p.id);
+    saveData(); syncRecord("proposals", p);
+    if (status === "accepted" && !p.clientId) toast("Proposta fechada", `Abra a proposta e clique em "Criar cliente" para levar ${p.client} para Clientes.`);
+  }
+
+  function proposalToClient(id) {
+    const p = (state.data.proposals || []).find(x => x.id === id); if (!p) return null;
+    const existing = p.clientId && (state.data.clients || []).find(c => c.id === p.clientId);
+    if (existing) return existing;
+    const me = currentUser();
+    const c = {
+      id: uid("cli"), company: p.client, contact: p.contact || "", phone: p.phone || "", email: p.email || "",
+      service: p.service, stage: "closed", setupValue: Number(p.value || 0), setupInstallments: Number(p.setupInstallments || 1),
+      recurringItems: recurringItems(p), monthlyValue: monthlyOf(p), closedAt: todayISO(), notes: p.notes || "",
+      proposalId: p.id, payments: [], vault: "", createdAt: new Date().toISOString(), createdBy: me.id,
+      organizationId: p.organizationId || me.orgId || null, owner: me.id === "local" ? null : me.id
+    };
+    c.setupPaid = 0; c.setupStatus = "pending";
+    state.data.clients = [c, ...(state.data.clients || [])];
+    p.clientId = c.id; p.status = "accepted";
+    logActivity("Cliente cadastrado", `${c.company} veio da proposta fechada (${money(c.setupValue)}${c.monthlyValue?` + ${money(c.monthlyValue)}/mês`:""}).`, "client", c.id);
+    logActivity("Proposta", `${p.client}: virou cliente.`, "proposal", p.id);
+    saveData(); syncRecord("clients", c); syncRecord("proposals", p);
+    return c;
+  }
+
+  function proposalDetails(p) {
+    const tab = state.proposalsView.tab || "overview";
+    const tabs = [["overview","Resumo"],["files","Arquivos"],["history","Histórico"]];
+    const items = recurringItems(p);
+    const cell = (label, value) => `<div class="card card-pad"><div class="contact-label">${label}</div><div class="contact-value">${value}</div></div>`;
+    let body;
+    if (tab === "files") {
+      body = `<label class="file-drop" for="entity-file-input">${icon("upload", 22)}<strong>Anexar PDF da proposta</strong><span>Proposta, apresentação, orçamento. Até 25 MB cada.</span><input type="file" id="entity-file-input" multiple hidden /></label>
+        <div id="entity-files" class="file-list"><p class="text-muted" style="font-size:11px">${supabaseClient ? "Carregando arquivos..." : "Arquivos funcionam com o sistema conectado ao banco."}</p></div>`;
+    } else if (tab === "history") {
+      const hist = (state.data.activities || []).filter(a => a.entity === "proposal" && a.entityId === p.id);
+      body = `<div class="compose-row"><input class="input" id="entity-note" placeholder="Ex.: cliente pediu para parcelar em 3x" autocomplete="off" /><button class="btn btn-secondary" data-action="entity-note">${icon("plus")}</button></div>
+        ${hist.length ? `<div class="activity-list" style="margin-top:14px">${hist.map(a => `<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description || "")}</p></div><span class="activity-time">${escapeHtml(actorOf(a) || "")}${actorOf(a) ? " · " : ""}${escapeHtml(timeAgo(a.at || a.createdAt) || "")}</span></div>`).join("")}</div>` : `<p class="text-muted" style="font-size:11px;margin-top:12px">Nada registrado ainda.</p>`}
+        <p class="text-muted" style="font-size:10px;margin-top:14px">Cadastrada por ${escapeHtml(personName(p.createdBy, "-"))}${p.createdAt ? ` em ${dayLabel(p.createdAt)}` : ""}</p>`;
+    } else {
+      const client = p.clientId && (state.data.clients || []).find(c => c.id === p.clientId);
+      body = `<div class="form-group"><label class="label">Situação</label><div class="stage-picker">${PROPOSAL_STAGES.map(s => `<button type="button" class="stage-chip ${p.status === s.id ? "active" : ""}" data-proposal-stage-set="${s.id}" aria-pressed="${p.status === s.id}"><span class="stage-dot" style="background:${s.color}"></span>${escapeHtml(s.label)}</button>`).join("")}</div></div>
+        <div class="grid grid-2">
+          ${cell("Implantação", `${money(p.value)}${Number(p.setupInstallments||1) > 1 ? ` <span class="text-muted">em ${p.setupInstallments}x</span>` : ""}`)}
+          ${cell("Mensalidade", items.length ? items.map(i => `${escapeHtml(i.label)}: <strong>${money(i.value)}</strong>`).join("<br>") : `<span class="text-muted">Sem mensalidade</span>`)}
+          ${cell("Enviada em", p.sentAt ? dayLabel(p.sentAt) : `<span class="text-muted">Não enviada</span>`)}
+          ${cell("Validade", p.validUntil ? dayLabel(p.validUntil) : `<span class="text-muted">-</span>`)}
+        </div>
+        ${(p.contact || p.phone) ? `<div class="contact-section"><div class="contact-label">Contato</div><div class="contact-value">${escapeHtml([p.contact, p.phone].filter(Boolean).join(" · "))}</div></div>` : ""}
+        ${p.notes ? `<div class="contact-section"><div class="contact-label">Escopo e observações</div><div class="contact-value text-muted" style="white-space:pre-line">${escapeHtml(p.notes)}</div></div>` : ""}
+        ${client ? `<div class="contact-section"><div class="contact-label">Cliente</div><div class="contact-value"><button class="btn btn-ghost btn-sm" data-action="open-proposal-client" data-client="${client.id}">${icon("briefcase")} Abrir ${escapeHtml(client.company)}</button></div></div>` : ""}`;
+    }
+    return `<div class="client-tabs" role="tablist">${tabs.map(([id, label]) => `<button type="button" class="${tab === id ? "active" : ""}" data-proposal-tab="${id}">${label}</button>`).join("")}</div><div class="client-tab-body">${body}</div>`;
+  }
+
+  function proposalForm(p = {}) {
+    const items = p.id ? recurringItems(p) : [];
+    const rows = items.length ? items : [{ label: "Mensalidade", value: "" }];
+    const opt = (val, label, cur) => `<option value="${val}" ${String(cur) === String(val) ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    return `<form id="modal-form" class="form-grid">
+      <div class="form-group"><label class="label">Cliente</label><input class="input" name="client" value="${escapeHtml(p.client || "")}" required /></div>
+      <div class="form-group"><label class="label">Serviço</label><input class="input" name="service" list="proposal-services" value="${escapeHtml(p.service || "")}" placeholder="Site, sistema, social media" /><datalist id="proposal-services">${state.data.services.map(s => `<option value="${escapeHtml(s.name)}">`).join("")}<option value="Social media"></datalist></div>
+      <div class="form-group"><label class="label">Contato</label><input class="input" name="contact" value="${escapeHtml(p.contact || "")}" /></div>
+      <div class="form-group"><label class="label">WhatsApp</label><input class="input" name="phone" value="${escapeHtml(p.phone || "")}" /></div>
+      <div class="form-group"><label class="label">Implantação</label><input class="input" name="value" type="number" step="0.01" min="0" value="${p.value ?? ""}" /></div>
+      <div class="form-group"><label class="label">Parcelas previstas</label><input class="input" name="setupInstallments" type="number" min="1" max="48" value="${p.setupInstallments || 1}" /></div>
+      <div class="form-group full"><label class="label">Mensalidade</label><div id="recurring-rows">${rows.map(recurringRow).join("")}</div><button type="button" class="btn btn-ghost btn-sm" data-action="add-recurring" style="margin-top:6px">${icon("plus")} Outro item mensal</button></div>
+      <div class="form-group"><label class="label">Situação</label><select class="select" name="status">${PROPOSAL_STAGES.map(s => opt(s.id, s.label, p.status || "sent")).join("")}</select></div>
+      <div class="form-group"><label class="label">Enviada em</label><input class="input" name="sentAt" type="date" value="${p.sentAt || (p.id ? "" : todayISO())}" /></div>
+      <div class="form-group"><label class="label">Validade</label><input class="input" name="validUntil" type="date" value="${p.validUntil || ""}" /></div>
+      <div class="form-group full"><label class="label">Escopo e observações</label><textarea class="textarea" name="notes">${escapeHtml(p.notes || "")}</textarea></div>
+    </form>`;
+  }
+
+  function saveProposalFromForm(id) {
+    const form = document.getElementById("modal-form");
+    if (!form.reportValidity()) return null;
+    const f = new FormData(form);
+    const labels = f.getAll("recLabel"), values = f.getAll("recValue");
+    const items = labels.map((label, i) => ({ label: String(label).trim() || "Mensalidade", value: Number(values[i] || 0) })).filter(i => i.value > 0);
+    const existing = (state.data.proposals || []).find(x => x.id === id);
+    const me = currentUser();
+    const p = existing || { id: uid("prop"), createdAt: new Date().toISOString(), createdBy: me.id, organizationId: me.orgId || null, content: {} };
+    const before = existing ? { ...existing } : null;
+    Object.assign(p, {
+      client: String(f.get("client")).trim(), service: f.get("service"), contact: f.get("contact"), phone: f.get("phone"),
+      value: Number(f.get("value") || 0), setupInstallments: Math.max(1, Number(f.get("setupInstallments") || 1)),
+      recurringItems: items, monthlyValue: items.reduce((s, i) => s + i.value, 0),
+      status: f.get("status"), sentAt: f.get("sentAt") || null, validUntil: f.get("validUntil") || null, notes: f.get("notes")
+    });
+    if (!existing) {
+      state.data.proposals = [p, ...(state.data.proposals || [])];
+      logActivity("Proposta cadastrada", `${p.client} · ${money(p.value)}${p.monthlyValue ? ` + ${money(p.monthlyValue)}/mês` : ""}.`, "proposal", p.id);
+    } else {
+      const ch = [];
+      if (before.status !== p.status) ch.push(`${proposalStage(before.status).label} → ${proposalStage(p.status).label}`);
+      if (Number(before.value || 0) !== p.value) ch.push(`implantação ${money(before.value)} → ${money(p.value)}`);
+      if (monthlyOf(before) !== p.monthlyValue) ch.push(`mensal ${money(monthlyOf(before))} → ${money(p.monthlyValue)}`);
+      logActivity("Proposta atualizada", `${p.client}${ch.length ? `: ${ch.join("; ")}` : ""}.`, "proposal", p.id);
+    }
+    saveData(); syncRecord("proposals", p);
+    return p;
+  }
+
+  function bindProposalsPage() {
+    let dragged = null;
+    document.querySelectorAll(".proposal-card").forEach(card => {
+      card.addEventListener("dragstart", () => { dragged = card.dataset.proposalId; card.classList.add("dragging"); });
+      card.addEventListener("dragend", () => { card.classList.remove("dragging"); document.querySelectorAll(".kanban-column").forEach(c => c.classList.remove("drag-over")); });
+      card.addEventListener("click", () => { state.proposalsView.tab = "overview"; openModal("proposal-details", card.dataset.proposalId); });
+    });
+    document.querySelectorAll("[data-proposal-stage]").forEach(col => {
+      col.addEventListener("dragover", e => { e.preventDefault(); col.classList.add("drag-over"); });
+      col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+      col.addEventListener("drop", e => { e.preventDefault(); if (!dragged) return; moveProposalStage(dragged, col.dataset.proposalStage); render(); });
+    });
+    document.querySelectorAll('[data-action="new-proposal"]').forEach(b => b.addEventListener("click", () => openModal("proposal")));
+    document.querySelector('[data-action="toggle-closed-proposals"]')?.addEventListener("click", () => { state.proposalsView.showClosed = !state.proposalsView.showClosed; renderCurrentPage(); });
+    document.getElementById("proposal-search")?.addEventListener("input", e => {
+      const q = e.target.value.toLowerCase();
+      document.querySelectorAll(".proposal-card").forEach(card => { card.style.display = card.textContent.toLowerCase().includes(q) ? "" : "none"; });
+    });
+  }
+
+  function bindProposalModal(type, id) {
+    const refresh = () => { if (["proposals","dashboard"].includes(state.route)) renderCurrentPage(); renderModal(); };
+    document.querySelector('[data-action="save-proposal"]')?.addEventListener("click", () => {
+      const saved = saveProposalFromForm(id); if (!saved) return;
+      toast(id ? "Proposta atualizada" : "Proposta cadastrada", saved.client);
+      state.proposalsView.tab = "overview";
+      state.modal = { type: "proposal-details", id: saved.id };
+      refresh();
+    });
+    document.querySelector('[data-action="add-recurring"]')?.addEventListener("click", () => {
+      document.getElementById("recurring-rows").insertAdjacentHTML("beforeend", recurringRow());
+      bindRecurringRemove();
+    });
+    bindRecurringRemove();
+    const p = (state.data.proposals || []).find(x => x.id === id);
+    if (!p || type !== "proposal-details") return;
+    document.querySelector('[data-action="edit-proposal"]')?.addEventListener("click", () => openModal("proposal", p.id));
+    document.querySelectorAll("[data-proposal-tab]").forEach(b => b.addEventListener("click", () => { state.proposalsView.tab = b.dataset.proposalTab; renderModal(); }));
+    document.querySelectorAll("[data-proposal-stage-set]").forEach(b => b.addEventListener("click", () => { moveProposalStage(p.id, b.dataset.proposalStageSet); refresh(); }));
+    document.querySelector('[data-action="proposal-to-client"]')?.addEventListener("click", () => {
+      const c = proposalToClient(p.id); if (!c) return;
+      toast("Cliente criado", `${c.company} está em Clientes. Confira parcelas e datas.`);
+      state.route = "clients"; state.clientsView.tab = "overview"; render(); openModal("client-details", c.id);
+    });
+    document.querySelector('[data-action="open-proposal-client"]')?.addEventListener("click", e => { state.route = "clients"; state.clientsView.tab = "overview"; render(); openModal("client-details", e.currentTarget.dataset.client); });
+    bindEntityExtras(p, "proposal", proposalFolder(p), p.client);
+  }
+
+  const proposalFolder = p => { const org = p.organizationId || p.organization_id; return org ? `${org}/${p.id}` : null; };
+
+  /* Anotação e arquivos são iguais em cliente e proposta: só muda a pasta. */
+  function bindEntityExtras(record, entity, folder, label) {
+    const note = document.getElementById("entity-note");
+    const addNote = () => { const text = note.value.trim(); if (!text) return; logActivity("Anotação", `${label}: ${text}`, entity, record.id); renderModal(); };
+    document.querySelector('[data-action="entity-note"]')?.addEventListener("click", addNote);
+    note?.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
+    const input = document.getElementById("entity-file-input");
+    if (!input) return;
+    renderFolderFiles(folder, record, entity, label);
+    input.addEventListener("change", async () => { const files = [...input.files]; input.value = ""; if (!files.length) return; await uploadToFolder(folder, files, record, entity, label); renderFolderFiles(folder, record, entity, label); });
+  }
+
+  /* --- dashboard ---------------------------------------------------------- */
+  function dueRows(daysAhead = 40) {
+    const limit = new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
+    const rows = [];
+    for (const c of (state.data.clients || []).filter(c => c.stage !== "cancelled")) {
+      for (const p of [...setupInstallments(c), ...monthlyCharges(c)]) {
+        if (!p.paidAt && p.due <= limit) rows.push({ ...p, client: c });
+      }
+    }
+    return rows.sort((a, b) => a.due.localeCompare(b.due));
+  }
+
+  function dashboardPage() {
+    const clients = (state.data.clients || []).filter(c => c.stage !== "cancelled");
+    const proposals = state.data.proposals || [];
+    const inDelivery = clients.filter(c => c.stage !== "delivered");
+    const late = inDelivery.filter(clientIsLate).length;
+    const mrr = clients.filter(c => c.stage === "delivered").reduce((s, c) => s + monthlyOf(c), 0);
+    const mrrSigned = clients.reduce((s, c) => s + monthlyOf(c), 0);
+    const open = proposals.filter(p => ["sent","review"].includes(p.status));
+    const due = dueRows(40);
+    const overdue = due.filter(r => r.due < todayISO());
+    const receivable = clients.reduce((s, c) => s + setupOpen(c), 0);
+    const pending = state.data.tasks.filter(t => !t.done).length;
+    const funnel = PROPOSAL_STAGES.map(s => ({ ...s, n: proposals.filter(p => p.status === s.id).length }));
+    const maxF = Math.max(1, ...funnel.map(f => f.n));
+    return `
+      <section class="hero">
+        <div class="hero-grid">
+          <div><span class="eyebrow">Carteira da Achilles</span><h2>Da proposta <span>à recorrência.</span></h2><p>Propostas enviadas, clientes fechados, entregas e recebimentos em um só lugar. A captação continua na aba própria e só entra aqui quem recebeu proposta.</p></div>
+          <div class="hero-actions"><button class="btn btn-primary" data-action="new-proposal">${icon("plus")} Nova proposta</button><button class="btn btn-secondary" data-route="clients">${icon("briefcase")} Ver clientes</button></div>
+        </div>
+      </section>
+      <div class="grid grid-4 mt-18">
+        ${metric("refresh","Recorrência ativa",money(mrr),`${money(mrrSigned)} contratada`,"Por mês, clientes entregues")}
+        ${metric("money","A receber",money(receivable),overdue.length?`${overdue.length} vencido${overdue.length>1?"s":""}`:"em dia","Implantações sem baixa",overdue.length>0)}
+        ${metric("file","Propostas abertas",open.length,money(open.reduce((s,p)=>s+Number(p.value||0),0)),"Enviadas ou negociando")}
+        ${metric("briefcase","Em entrega",inDelivery.length,late?`${late} atrasado${late>1?"s":""}`:"em dia","Fechados ainda não entregues",late>0)}
+      </div>
+      <div class="grid grid-3 mt-18">
+        <article class="card card-pad" style="grid-column:span 2">
+          <div class="card-head"><div><h3 class="card-title">Recebimentos</h3><p class="card-subtitle">Parcelas e mensalidades vencidas ou vencendo nos próximos 40 dias.</p></div><button class="btn btn-ghost btn-sm" data-route="clients">Clientes</button></div>
+          ${due.length ? `<div class="pay-list">${due.slice(0, 8).map(r => `<div class="pay-row dash-pay" data-open-client="${r.client.id}"><div class="pay-info"><strong>${escapeHtml(r.client.company)} · ${escapeHtml(r.label)}</strong><span class="${r.due < todayISO() ? "text-danger" : ""}">${r.due < todayISO() ? "Venceu" : "Vence"} ${dayLabel(r.due)}</span></div><strong class="pay-value">${money(r.value)}</strong></div>`).join("")}</div>${due.length > 8 ? `<p class="text-muted" style="font-size:11px;margin-top:8px">+ ${due.length - 8} outros</p>` : ""}` : `<p class="text-muted" style="font-size:12px">Nada a receber nos próximos 40 dias.</p>`}
+        </article>
+        <article class="card card-pad">
+          <div class="card-head"><div><h3 class="card-title">Próximas ações</h3><p class="card-subtitle">${pending} tarefa${pending===1?"":"s"} em aberto.</p></div><button class="btn btn-ghost btn-sm" data-route="projects">Ver tudo</button></div>
+          <div class="task-list">${state.data.tasks.filter(t=>!t.done).slice(0,4).map(taskItem).join("") || `<p class="text-muted" style="font-size:12px">Nenhuma tarefa pendente.</p>`}</div>
+        </article>
+      </div>
+      <div class="grid grid-3 mt-18">
+        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Funil de propostas</h3><p class="card-subtitle">Onde cada proposta está.</p></div></div>${funnel.map(f => `<div style="margin-top:14px"><div class="flex justify-between"><span style="font-size:11px">${f.label}</span><strong style="font-size:11px">${f.n}</strong></div><div class="progress" style="margin-top:7px"><span style="width:${f.n / maxF * 100}%;background:${f.color}"></span></div></div>`).join("")}</article>
+        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Entregas</h3><p class="card-subtitle">Clientes fechados ainda não entregues.</p></div></div>${inDelivery.length ? inDelivery.slice(0, 5).map(c => `<div class="dash-delivery" data-open-client="${c.id}"><div><strong>${escapeHtml(c.company)}</strong><span>${escapeHtml(clientStage(c.stage).label)}${c.due ? ` · ${clientIsLate(c) ? `<em class="text-danger">atrasado ${dayLabel(c.due)}</em>` : `entrega ${dayLabel(c.due)}`}` : ""}</span></div><span class="stage-dot" style="background:${clientStage(c.stage).color}"></span></div>`).join("") : `<p class="text-muted" style="font-size:12px">Tudo entregue.</p>`}</article>
+        <article class="card card-pad"><div class="card-head"><div><h3 class="card-title">Atividade recente</h3><p class="card-subtitle">Quem fez o quê.</p></div></div><div class="activity-list">${state.data.activities.slice(0,5).map(a=>`<div class="activity-item"><span class="activity-mark"></span><div class="activity-content"><strong>${escapeHtml(a.title)}</strong><p>${escapeHtml(a.description||"")}${actorOf(a)?` <span class="text-muted">· ${escapeHtml(actorOf(a))}</span>`:""}</p></div><span class="activity-time">${escapeHtml(timeAgo(a.at||a.createdAt)||a.time||"")}</span></div>`).join("")}</div></article>
+      </div>`;
+  }
+
+  function bindDashboard() {
+    document.querySelectorAll("[data-open-client]").forEach(el => el.addEventListener("click", () => {
+      state.route = "clients"; state.clientsView.tab = el.classList.contains("dash-pay") ? "payments" : "overview";
+      render(); openModal("client-details", el.dataset.openClient);
+    }));
   }
 
   function automationsPage() {
@@ -2640,7 +2871,7 @@
 
   function assistantPage() {
     const hasMessages = state.assistantMessages.length > 0;
-    return `<article class="card assistant-shell"><section class="assistant-main"><div class="assistant-chat" id="assistant-chat">${hasMessages ? state.assistantMessages.map(m=>`<div class="message ${m.role==="user"?"out":"bot"}" style="margin:${m.role==="user"?"0 0 10px auto":"0 auto 10px 0"}">${escapeHtml(m.text)}<small>${m.role==="user"?"Arthur":"Achilles Assistant"}</small></div>`).join("") : `<div class="ai-intro"><div class="ai-mark">${icon("spark",29)}</div><h3>Contexto antes de resposta</h3><p>No modo gratuito, o assistente analisa os dados por regras. Ao ativar a Claude API, ele passa a responder com contexto do CRM, captação, propostas, projetos, tarefas e atendimentos.</p><div class="suggestion-grid"><button class="suggestion" data-assistant-prompt="Quais leads estão mais próximos de fechar?">Quais leads estão mais próximos de fechar?</button><button class="suggestion" data-assistant-prompt="O que precisa da minha atenção hoje?">O que precisa da minha atenção hoje?</button><button class="suggestion" data-assistant-prompt="Prepare uma visão comercial da semana.">Prepare uma visão comercial da semana.</button><button class="suggestion" data-assistant-prompt="Quais projetos podem atrasar?">Quais projetos podem atrasar?</button></div></div>`}</div><form class="assistant-compose" id="assistant-form"><div class="compose-row"><input class="input" name="prompt" placeholder="Pergunte sobre leads, propostas, tarefas ou projetos" autocomplete="off" /><button class="btn btn-primary" type="submit">${icon("send")}</button></div></form></section><aside class="assistant-context"><div class="page-kicker">Contexto disponível</div><div class="context-card"><strong>${state.data.leads.length} leads registrados</strong><p>Pipeline, score, origem, valor e próxima ação.</p></div><div class="context-card"><strong>${state.data.projects.length} projetos</strong><p>Prazos, progresso e status de entrega.</p></div><div class="context-card"><strong>${state.data.tasks.filter(t=>!t.done).length} tarefas pendentes</strong><p>Itens que precisam de acompanhamento.</p></div><div class="context-card"><strong>${state.data.prospects?.length||0} prospects salvos</strong><p>Empresas encontradas pelo captador e ainda não convertidas em lead.</p></div></aside></article>`;
+    return `<article class="card assistant-shell"><section class="assistant-main"><div class="assistant-chat" id="assistant-chat">${hasMessages ? state.assistantMessages.map(m=>`<div class="message ${m.role==="user"?"out":"bot"}" style="margin:${m.role==="user"?"0 0 10px auto":"0 auto 10px 0"}">${escapeHtml(m.text)}<small>${m.role==="user"?escapeHtml(currentUser().name):"Achilles Assistant"}</small></div>`).join("") : `<div class="ai-intro"><div class="ai-mark">${icon("spark",29)}</div><h3>Contexto antes de resposta</h3><p>No modo gratuito, o assistente analisa os dados por regras. Ao ativar a Claude API, ele passa a responder com contexto de propostas, clientes, recebimentos, projetos e tarefas.</p><div class="suggestion-grid"><button class="suggestion" data-assistant-prompt="Quais propostas estão mais perto de fechar?">Quais propostas estão mais perto de fechar?</button><button class="suggestion" data-assistant-prompt="O que precisa da minha atenção hoje?">O que precisa da minha atenção hoje?</button><button class="suggestion" data-assistant-prompt="O que tenho para receber este mês?">O que tenho para receber este mês?</button><button class="suggestion" data-assistant-prompt="Quais projetos podem atrasar?">Quais projetos podem atrasar?</button></div></div>`}</div><form class="assistant-compose" id="assistant-form"><div class="compose-row"><input class="input" name="prompt" placeholder="Pergunte sobre propostas, clientes, recebimentos ou entregas" autocomplete="off" /><button class="btn btn-primary" type="submit">${icon("send")}</button></div></form></section><aside class="assistant-context"><div class="page-kicker">Contexto disponível</div><div class="context-card"><strong>${(state.data.proposals||[]).length} propostas</strong><p>Situação, valores e datas de envio.</p></div><div class="context-card"><strong>${(state.data.clients||[]).length} clientes</strong><p>Entregas, parcelas e mensalidades.</p></div><div class="context-card"><strong>${state.data.projects.length} projetos</strong><p>Prazos, progresso e status de entrega.</p></div><div class="context-card"><strong>${state.data.tasks.filter(t=>!t.done).length} tarefas pendentes</strong><p>Itens que precisam de acompanhamento.</p></div></aside></article>`;
   }
 
   function settingsPage() {
@@ -2670,7 +2901,6 @@
     document.querySelector('[data-action="open-campaign"]')?.addEventListener("click",()=>openModal("campaign"));
     document.querySelector('[data-action="new-lead"]')?.addEventListener("click",()=>openModal("lead"));
     document.querySelector('[data-action="new-campaign"]')?.addEventListener("click",()=>openModal("campaign"));
-    document.querySelector('[data-action="new-proposal"]')?.addEventListener("click",()=>openModal("proposal"));
     document.querySelector('[data-action="new-project"]')?.addEventListener("click",()=>openModal("project"));
     document.querySelector('[data-action="new-task"]')?.addEventListener("click",()=>openModal("task"));
     document.querySelectorAll("[data-project-open]").forEach(c=>c.addEventListener("click",()=>openModal("project-details",c.dataset.projectOpen)));
@@ -2679,10 +2909,11 @@
     document.querySelectorAll("[data-task-toggle]").forEach(b=>b.addEventListener("click",()=>toggleTask(b.dataset.taskToggle)));
     bindProspecting();
     bindClients();
+    bindProposalsPage();
+    if (state.route === "dashboard") bindDashboard();
     bindKanban();
     bindMessages();
     bindCampaigns();
-    bindProposals();
     bindAutomations();
     bindAssistant();
     bindSettings();
@@ -2752,11 +2983,6 @@
     document.querySelectorAll('[data-action="edit-campaign"]').forEach(b=>b.addEventListener("click",()=>openModal("campaign",b.dataset.campaign)));
   }
 
-  function bindProposals() {
-    document.querySelectorAll('[data-action="preview-proposal"]').forEach(b=>b.addEventListener("click",()=>openModal("proposal-preview",b.dataset.proposal)));
-    document.querySelectorAll('[data-action="send-proposal"]').forEach(b=>b.addEventListener("click",()=>{const p=state.data.proposals.find(x=>x.id===b.dataset.proposal);p.status="sent";saveData();toast("Envio preparado",`A proposta de ${p.client} foi marcada como enviada.`);renderCurrentPage();}));
-  }
-
   function bindAutomations() {
     document.querySelector('[data-action="open-integration-docs"]')?.addEventListener("click",()=>toast("Guia incluído", "Abra docs/GUIA_IMPLEMENTACAO.md na pasta do projeto."));
   }
@@ -2778,7 +3004,6 @@
     const form=document.getElementById('prospect-search-form');
     if(form) form.addEventListener('submit',e=>{e.preventDefault();searchProspects(form)});
     document.querySelectorAll('[data-action="enrich-prospect"]').forEach(b=>b.addEventListener('click',()=>enrichProspect(b.dataset.prospect)));
-    document.querySelectorAll('[data-action="prospect-crm"]').forEach(b=>b.addEventListener('click',()=>addProspectToCrm(b.dataset.prospect)));
     document.querySelectorAll('[data-action="prospect-approach"]').forEach(b=>b.addEventListener('click',()=>openModal('prospect-approach',b.dataset.prospect)));
     document.querySelectorAll('[data-action="prospect-whatsapp"]').forEach(b=>b.addEventListener('click',()=>openProspectWhatsApp(b.dataset.prospect)));
     document.querySelectorAll('[data-filter-group]').forEach(b=>b.addEventListener('click',()=>toggleProspectFilter(b.dataset.filterGroup,b.dataset.filterValue)));
@@ -2817,9 +3042,10 @@
             task: "assistant",
             prompt,
             context: {
-              leads: state.data.leads, prospects: state.data.prospects,
+              // Sem a aba "Acessos e anotações": senha de cliente não vai para a IA.
+              clients: (state.data.clients || []).map(({ vault, ...c }) => c),
               proposals: state.data.proposals, projects: state.data.projects,
-              tasks: state.data.tasks, conversations: state.data.conversations
+              tasks: state.data.tasks
             }
           })
         });
@@ -2835,18 +3061,23 @@
 
     const lower=prompt.toLowerCase();
     let answer;
-    if(lower.includes("fechar")||lower.includes("lead")){
-      const top=[...state.data.leads].filter(l=>!["won","lost"].includes(l.stage)).sort((a,b)=>b.score-a.score).slice(0,3);
-      answer=top.length ? `Os contatos com maior prioridade são ${top.map(l=>`${l.company}, score ${l.score}`).join("; ")}. Minha sugestão é revisar o próximo passo de ${top[0].company}.` : "Ainda não existem leads suficientes para priorizar.";
+    if(lower.includes("fechar")||lower.includes("proposta")){
+      const open=(state.data.proposals||[]).filter(p=>["sent","review"].includes(p.status)).sort((a,b)=>Number(b.value||0)-Number(a.value||0)).slice(0,3);
+      answer=open.length ? `As propostas abertas de maior valor são ${open.map(p=>`${p.client} (${money(p.value)}${monthlyOf(p)?` + ${money(monthlyOf(p))}/mês`:""})`).join("; ")}. Vale cobrar retorno de ${open[0].client}.` : "Não há propostas abertas agora.";
+    } else if(lower.includes("receb")||lower.includes("pag")||lower.includes("venc")){
+      const rows=dueRows(30);
+      answer=rows.length ? `Nos próximos 30 dias há ${rows.length} recebimento${rows.length>1?"s":""}: ${rows.slice(0,4).map(r=>`${r.client.company}, ${r.label}, ${money(r.value)} em ${dayLabel(r.due)}`).join("; ")}.` : "Nenhum recebimento pendente nos próximos 30 dias.";
     } else if(lower.includes("atenção")||lower.includes("hoje")||lower.includes("pend")){
-      const pending=state.data.tasks.filter(t=>!t.done).slice(0,3);
-      answer=`Hoje existem ${state.data.tasks.filter(t=>!t.done).length} tarefas pendentes.${pending.length ? ` As primeiras são: ${pending.map(t=>t.title).join("; ")}.` : ""}`;
-    } else if(lower.includes("projeto")||lower.includes("atras")){
-      const risk=[...state.data.projects].map(p=>({p,pr:projectProgress(p)})).sort((a,b)=>a.pr.pct-b.pr.pct).slice(0,2);
-      answer=risk.length ? `Os projetos que pedem acompanhamento são ${risk.map(({p,pr})=>`${p.name}, com ${pr.pct}%${pr.derived?` (${pr.done} de ${pr.total} tarefas)`:""}`).join("; ")}.` : "Ainda não existem projetos cadastrados.";
+      const late=(state.data.clients||[]).filter(clientIsLate);
+      const overdue=dueRows(0);
+      answer=`Hoje: ${overdue.length} pagamento${overdue.length===1?"":"s"} vencido${overdue.length===1?"":"s"}, ${late.length} entrega${late.length===1?"":"s"} atrasada${late.length===1?"":"s"} e ${state.data.tasks.filter(t=>!t.done).length} tarefa${state.data.tasks.filter(t=>!t.done).length===1?"":"s"} em aberto.${late.length?` Entregas atrasadas: ${late.map(c=>c.company).join(", ")}.`:""}`;
+    } else if(lower.includes("projeto")||lower.includes("atras")||lower.includes("entreg")){
+      const list=(state.data.clients||[]).filter(c=>!["delivered","cancelled"].includes(c.stage));
+      answer=list.length ? `Em entrega: ${list.map(c=>`${c.company} (${clientStage(c.stage).label}${c.due?`, prazo ${dayLabel(c.due)}`:""})`).join("; ")}.` : "Nenhum cliente em entrega agora.";
     } else {
-      const pipeline=state.data.leads.filter(l=>!["won","lost"].includes(l.stage)).reduce((sum,l)=>sum+Number(l.value||0),0);
-      answer=`A Achilles possui ${state.data.leads.length} leads registrados, ${state.data.projects.length} projetos e ${money(pipeline)} em pipeline aberto.`;
+      const live=(state.data.clients||[]).filter(c=>c.stage!=="cancelled");
+      const mrr=live.filter(c=>c.stage==="delivered").reduce((s,c)=>s+monthlyOf(c),0);
+      answer=`A Achilles tem ${live.length} clientes, ${money(mrr)} de recorrência ativa por mês e ${(state.data.proposals||[]).filter(p=>["sent","review"].includes(p.status)).length} propostas abertas.`;
     }
     state.assistantMessages.push({role:"assistant",text:answer});
     renderCurrentPage();
@@ -2870,7 +3101,8 @@
   function modalContent(type,id) {
     if(type==="lead") return modalFrame("Novo lead","Cadastre uma oportunidade para entrar no CRM.",`<form id="modal-form" class="form-grid"><div class="form-group"><label class="label">Empresa</label><input class="input" name="company" required /></div><div class="form-group"><label class="label">Contato</label><input class="input" name="contact" required /></div><div class="form-group"><label class="label">WhatsApp</label><input class="input" name="phone" required /></div><div class="form-group"><label class="label">Origem</label><select class="select" name="source"><option>Instagram</option><option>WhatsApp</option><option>Site</option><option>Indicação</option><option>Prospecção</option></select></div><div class="form-group"><label class="label">Serviço</label><select class="select" name="service">${state.data.services.map(s=>`<option>${escapeHtml(s.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Valor estimado</label><input class="input" name="value" type="number" value="1500" /></div><div class="form-group full"><label class="label">Observações</label><textarea class="textarea" name="notes"></textarea></div></form>`, `<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-lead">Cadastrar lead</button>`);
     if(type==="campaign") { const c=state.data.campaigns.find(x=>x.id===id); return modalFrame(c?"Editar campanha":"Nova campanha","Monte o público e a mensagem antes de escolher o canal.",`<form id="modal-form" class="form-grid"><div class="form-group full"><label class="label">Nome</label><input class="input" name="name" value="${escapeHtml(c?.name||"")}" required /></div><div class="form-group full"><label class="label">Público</label><input class="input" name="audience" value="${escapeHtml(c?.audience||"Leads ativos")}" /></div><div class="form-group full"><label class="label">Mensagem</label><textarea class="textarea" name="message" required>${escapeHtml(c?.message||"Olá, {{nome}}. Posso te apresentar uma oportunidade para a {{empresa}}?")}</textarea><div class="help">Variáveis disponíveis: {{nome}} e {{empresa}}.</div></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-campaign">Salvar campanha</button>`); }
-    if(type==="proposal") return modalFrame("Nova proposta","Use um lead e um serviço cadastrado para manter preço e escopo controlados.",`<form id="modal-form" class="form-grid"><div class="form-group full"><label class="label">Lead</label><select class="select" name="leadId">${state.data.leads.filter(l=>!["won","lost"].includes(l.stage)).map(l=>`<option value="${l.id}">${escapeHtml(l.company)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Serviço</label><select class="select" name="service">${state.data.services.map(s=>`<option value="${s.name}" data-price="${s.basePrice}">${escapeHtml(s.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Valor</label><input class="input" name="value" type="number" value="1500" /></div><div class="form-group"><label class="label">Validade</label><input class="input" name="validUntil" type="date" value="2026-08-10" /></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-proposal">Criar proposta</button>`);
+    if(type==="proposal") { const p=(state.data.proposals||[]).find(x=>x.id===id); return modalFrame(p?`Editar proposta · ${p.client}`:"Nova proposta","Implantação, mensalidade e situação. O PDF você anexa na própria proposta.",proposalForm(p||{}),`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-proposal">${p?"Salvar alterações":"Cadastrar proposta"}</button>`); }
+    if(type==="proposal-details") { const p=(state.data.proposals||[]).find(x=>x.id===id); if(!p) return modalFrame("Proposta","","<p>Proposta não encontrada.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`); return modalFrame(p.client,`${p.service||"Serviço a definir"} · ${proposalStage(p.status).label}`,proposalDetails(p),`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-secondary" data-action="edit-proposal">${icon("edit")} Editar</button>${p.clientId?"":`<button class="btn btn-primary" data-action="proposal-to-client">${icon("briefcase")} ${p.status==="accepted"?"Criar cliente":"Fechou: criar cliente"}</button>`}`); }
     if(type==="project") return modalFrame("Novo projeto","Transforme um fechamento em uma estrutura de entrega.",`<form id="modal-form" class="form-grid"><div class="form-group"><label class="label">Cliente</label><input class="input" name="client" required /></div><div class="form-group"><label class="label">Projeto</label><input class="input" name="name" required /></div><div class="form-group"><label class="label">Prazo</label><input class="input" name="due" type="date" value="2026-08-30" /></div><div class="form-group"><label class="label">Valor</label><input class="input" name="value" type="number" value="0" /></div><div class="form-group full"><label class="label">Descrição</label><textarea class="textarea" name="description"></textarea></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-project">Criar projeto</button>`);
     if(type==="project-details") { const p=state.data.projects.find(x=>x.id===id); const pr=projectProgress(p); const tasks=state.data.tasks.filter(t=>t.projectId===p.id); return modalFrame(p.name,`${p.client} · entrega ${shortDate(p.due)}`,`<div class="grid grid-2"><div class="card card-pad"><div class="contact-label">Progresso</div><div class="contact-value">${pr.pct}% ${pr.derived?`(${pr.done} de ${pr.total} tarefas)`:"(sem tarefas vinculadas)"}</div></div><div class="card card-pad"><div class="contact-label">Valor</div><div class="contact-value">${money(p.value)}</div></div></div><div class="progress" style="margin-top:14px"><span style="width:${pr.pct}%"></span></div><div class="contact-section"><div class="contact-label">Tarefas do projeto</div>${tasks.length?`<div class="task-list" style="margin-top:10px">${tasks.map(taskItem).join("")}</div>`:`<p class="text-muted" style="font-size:11px;margin-top:8px">Nenhuma tarefa vinculada. O progresso deste projeto ainda é manual.</p>`}</div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-primary" data-action="new-task">${icon("plus")} Nova tarefa</button>`); }
     if(type==="task") { const team=state.data.team||[]; return modalFrame("Nova tarefa","Toda tarefa pertence a um projeto e tem um responsável.",`<form id="modal-form" class="form-grid"><div class="form-group full"><label class="label">Título</label><input class="input" name="title" required /></div><div class="form-group"><label class="label">Projeto</label><select class="select" name="projectId">${state.data.projects.map(p=>`<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Responsável</label><select class="select" name="assignee"><option value="">A designar</option>${team.map(m=>`<option value="${m.id}">${escapeHtml(m.name)}</option>`).join("")}</select></div><div class="form-group"><label class="label">Prazo</label><input class="input" name="due" type="date" value="${todayISO()}" /></div><div class="form-group"><label class="label">Prioridade</label><select class="select" name="priority"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option></select></div></form>`,`<button class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-task">Criar tarefa</button>`); }
@@ -2886,7 +3118,6 @@
         <div class="prospect-approach-context"><strong>Contexto usado</strong><p>${escapeHtml(`Modelo: ${ANGLE_LABEL[approachAngle(p)]} · saudação agora: ${greeting()} · melhor encaixe: ${p.recommendedService||'Diagnóstico digital'} · Site ${p.siteScore||0} · Digital ${p.digitalScore||0} · IA ${p.automationScore||0} · ${(p.reasons||p.scoreReasons||[]).join(' · ')}`)}</p>${wa?`<p class="approach-target">WhatsApp: +${escapeHtml(wa)}</p>`:`<p class="approach-target warn">Sem celular publicado no Google. Use Enriquecer ou complete o número no CRM antes de enviar.</p>`}</div>`,
         `<button class="btn btn-ghost" data-action="save-prospect-approach" data-prospect="${p.id}">${icon('check')} Salvar</button><button class="btn btn-secondary" data-action="generate-prospect-approach" data-prospect="${p.id}">${icon('spark')} Gerar com Claude</button><button class="btn btn-primary" data-action="open-prospect-whatsapp" data-prospect="${p.id}" ${wa?'':'disabled'}>${icon('send')} Abrir WhatsApp</button>`);
     }
-    if(type==="proposal-preview") { const p=state.data.proposals.find(x=>x.id===id); return modalFrame("Proposta comercial",`${p.client} · validade até ${shortDate(p.validUntil)}`,`<div style="padding:8px 0"><span class="eyebrow">Achilles Media</span><h2 class="proposal-preview-title">${escapeHtml(p.service)}</h2><p class="text-muted" style="line-height:1.7">Projeto desenvolvido para posicionar a ${escapeHtml(p.client)} com uma entrega clara, responsiva e orientada a resultado.</p><div class="card card-pad" style="margin-top:18px"><div class="flex justify-between"><span>Investimento do projeto</span><strong class="text-gold" style="font-size:22px">${money(p.value)}</strong></div></div><p class="text-muted" style="font-size:10px;line-height:1.6;margin-top:18px">O texto definitivo poderá ser gerado por IA, mas valores e serviços sempre virão do banco de dados.</p></div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button><button class="btn btn-primary" data-action="download-proposal" data-proposal="${p.id}">${icon("download")} Salvar HTML</button>`); }
     if(type==="lead-details") { const l=state.data.leads.find(x=>x.id===id); if(!l) return modalFrame("Lead","","<p>Lead não encontrado.</p>",`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`); return modalFrame(l.company,`${l.contact}${l.phone?` · ${l.phone}`:''}`,`<div class="form-group"><label class="label">Etapa do pipeline</label><div class="stage-picker">${LEAD_STAGES.map(s=>`<button type="button" class="stage-chip ${l.stage===s.id?'active':''}" data-move-stage="${s.id}" data-lead="${l.id}" aria-pressed="${l.stage===s.id?'true':'false'}"><span class="stage-dot" style="background:${s.color}"></span>${escapeHtml(s.short)}</button>`).join('')}</div></div><div class="grid grid-2"><div class="card card-pad"><div class="contact-label">Serviço</div><div class="contact-value">${escapeHtml(l.service)}</div></div><div class="card card-pad"><div class="contact-label">Valor</div><div class="contact-value">${money(l.value)}</div></div><div class="card card-pad"><div class="contact-label">Score</div><div class="contact-value">${l.score}</div></div><div class="card card-pad"><div class="contact-label">Próxima ação</div><div class="contact-value">${escapeHtml(l.nextAction)}</div></div></div><div class="contact-section"><div class="contact-label">Contexto</div><div class="contact-value text-muted">${escapeHtml(l.notes)}</div></div>`,`<button class="btn btn-secondary" data-action="close-modal">Fechar</button>${l.stage==="won"&&!(state.data.clients||[]).some(c=>c.leadId===l.id)?`<button class="btn btn-secondary" data-action="lead-to-client" data-lead="${l.id}">${icon("briefcase")} Levar para Clientes</button>`:""}<button class="btn btn-primary" data-action="manual-message" data-lead="${l.id}" ${l.phone?'':'disabled'}>${icon("send")} Abrir WhatsApp</button>`); }
     if(type==="connection") { const info={supabase:["Supabase","Informe URL e chave pública no config.js, execute o schema SQL e desative demoMode."],whatsapp:["WhatsApp Cloud API","Opcional. O envio assistido já funciona sem API. Quando ativar a Cloud API, configure as variáveis Meta no Netlify."],ai:["Claude API","Defina AI_PROVIDER=anthropic, AI_MODEL=claude-haiku-4-5 e ANTHROPIC_API_KEY no Netlify. Nenhuma chave fica no navegador."]}[id]; return modalFrame(info[0],"Conexão preparada para ativação gradual.",`<div class="card card-pad"><div class="flex gap-12"><span class="metric-icon">${icon("link")}</span><div><strong>${info[0]}</strong><p class="text-muted" style="font-size:11px;line-height:1.65">${info[1]}</p></div></div></div><p class="text-muted" style="font-size:10px;line-height:1.6;margin-top:14px">Consulte docs/GUIA_IMPLEMENTACAO.md para o passo a passo completo.</p>`,`<button class="btn btn-primary" data-action="close-modal">Entendi</button>`); }
     return modalFrame("Achilles Command","",`<p>Conteúdo indisponível.</p>`,`<button class="btn btn-primary" data-action="close-modal">Fechar</button>`);
@@ -2896,9 +3127,9 @@
 
   function bindModalEvents(type,id) {
     if(type==="client"||type==="client-details") bindClientModal(type,id);
+    if(type==="proposal"||type==="proposal-details") bindProposalModal(type,id);
     document.querySelector('[data-action="save-lead"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const lead={id:uid("lead"),company:f.get("company"),contact:f.get("contact"),phone:f.get("phone"),email:"",service:f.get("service"),source:f.get("source"),stage:"new",value:Number(f.get("value")),lastContact:todayISO(),nextAction:"Realizar diagnóstico",notes:f.get("notes")};lead.score=window.AchillesCore?window.AchillesCore.scoreLead(lead):60;state.data.leads.unshift(lead);logActivity("Lead cadastrado",`${lead.company} entrou no pipeline com score ${lead.score}.`);saveData();syncRecord("leads",lead);closeModal();toast("Lead cadastrado",`${lead.company} entrou no pipeline.`);if(state.route==="leads")renderCurrentPage();});
     document.querySelector('[data-action="save-campaign"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));let c=state.data.campaigns.find(x=>x.id===id);if(c){c.name=f.get("name");c.audience=f.get("audience");c.message=f.get("message");}else{c={id:uid("camp"),name:f.get("name"),audience:f.get("audience"),message:f.get("message"),status:"draft",total:state.data.leads.filter(l=>l.stage!=="lost").length,sent:0,replies:0,createdAt:todayISO()};state.data.campaigns.unshift(c);}saveData();syncRecord("campaigns",c);closeModal();toast("Campanha salva",`${c.name} está pronta para revisão.`);renderCurrentPage();});
-    document.querySelector('[data-action="save-proposal"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const lead=state.data.leads.find(l=>l.id===f.get("leadId"));const p={id:uid("prop"),leadId:lead.id,client:lead.company,service:f.get("service"),value:Number(f.get("value")),status:"draft",validUntil:f.get("validUntil"),createdAt:todayISO()};state.data.proposals.unshift(p);lead.stage="proposal";logActivity("Proposta criada",`${p.client} · ${p.service} · ${money(p.value)}.`);saveData();syncRecord("proposals",p);closeModal();toast("Proposta criada",`${p.client} foi movida para a etapa de proposta.`);renderCurrentPage();});
     document.querySelector('[data-action="save-project"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const p={id:uid("proj"),client:f.get("client"),name:f.get("name"),status:"planning",progress:5,due:f.get("due"),value:Number(f.get("value")),description:f.get("description")};state.data.projects.unshift(p);saveData();syncRecord("projects",p);closeModal();toast("Projeto criado",`${p.name} entrou em planejamento.`);renderCurrentPage();});
     document.querySelector('[data-action="simulate-message"]')?.addEventListener("click",()=>{const f=new FormData(document.getElementById("modal-form"));const c=state.data.conversations.find(x=>x.id===state.selectedConversation);const text=f.get("message");c.messages.push({id:uid("m"),direction:"in",text,time:"agora"});c.summary=text;c.lastAt="agora";if(c.status==="bot")c.messages.push({id:uid("m"),direction:"bot",text:ruleReply(text),time:"agora"});saveData();closeModal();renderCurrentPage();});
     document.querySelector('[data-action="new-task"]')?.addEventListener("click",()=>openModal("task"));
